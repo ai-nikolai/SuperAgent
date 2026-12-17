@@ -214,6 +214,8 @@ const api = {
   reconnect: (id) => api.request(`/api/chats/${encodeURIComponent(id)}/reconnect`, {
     method: "POST", body: {},
   }),
+  updateInfo: (refresh = false) => api.request(`/api/update${refresh ? "?refresh=1" : ""}`),
+  runUpdate: () => api.request("/api/update", { method: "POST", body: {} }),
 };
 
 // ---------------------------------------------------------------------------
@@ -264,7 +266,7 @@ function cacheEls() {
     "sessions-list", "settings-btn", "providers-btn", "app-version",
     "chat-title", "chat-meta", "context-meter", "context-fill",
     "context-percent", "drawer-toggle", "topbar-settings-btn",
-    "theme-toggle", "transport-banner", "transcript", "composer",
+    "update-btn", "theme-toggle", "transport-banner", "transcript", "composer",
     "composer-input", "composer-status", "queue-btn", "stop-btn", "send-btn",
     "pending-host", "drawer", "drawer-tabs", "drawer-refresh", "drawer-close",
     "drawer-body", "modal-backdrop", "modal", "toast-stack",
@@ -1660,6 +1662,128 @@ function renderProvidersModal() {
 }
 
 // ---------------------------------------------------------------------------
+// update modal
+// ---------------------------------------------------------------------------
+
+function renderUpdateModal(info, state = {}) {
+  const current = info.current_version || store.state.version || "";
+  const latest = info.latest_version || "";
+  const error = state.error || info.error;
+  let hero = "";
+  if (state.phase === "installing") {
+    hero = `<div class="update-hero"><h3>Installing latest version…</h3><p>pip is downloading and installing <code>${escapeHtml(info.package_name || "superagent-desktop")}</code>. This can take a moment.</p></div>
+      <div class="update-progress"><span class="spinner"></span><span>${escapeHtml(state.message || "Installing update…")}</span></div>`;
+  } else if (state.phase === "relaunching") {
+    hero = `<div class="update-hero available"><h3>Updated to v${escapeHtml(latest)}</h3><p>Relaunching SuperAgent — the window will reload automatically when the new server is ready.</p></div>
+      <div class="update-progress"><span class="spinner"></span><span>Waiting for the new version to come online…</span></div>`;
+  } else if (error) {
+    hero = `<div class="update-hero error"><h3>Could not check for updates</h3><p>${escapeHtml(error)}</p></div>`;
+  } else if (info.update_available) {
+    hero = `<div class="update-hero available"><h3>Update available: v${escapeHtml(latest)}</h3><p>A newer version of SuperAgent is available on PyPI. Installs with pip and relaunches in place.</p></div>`;
+  } else {
+    hero = `<div class="update-hero"><h3>You're on the latest version</h3><p>SuperAgent v${escapeHtml(current)} is up to date.</p></div>`;
+  }
+  let note = "";
+  if (info.frozen) {
+    note = `<div class="help" style="margin-bottom:12px">This is a standalone single-file build, so it cannot update through pip. Download the latest single-file build from <a href="https://github.com/ai-nikolai/SuperAgent/releases" rel="noreferrer">GitHub releases</a>.</div>`;
+  }
+  const busy = state.phase === "installing" || state.phase === "relaunching";
+  const action = info.update_available && info.can_update && !busy
+    ? `<button class="primary-btn" id="update-install" type="button">Install v${escapeHtml(latest)} &amp; relaunch</button>`
+    : (!busy ? `<button class="ghost-btn" id="update-recheck" type="button">Check again</button>` : "");
+  openModal(`${modalHead("Update SuperAgent", "Check PyPI for the latest release and install it in place.")}
+    ${hero}
+    <div class="update-versions">
+      <div class="update-version"><div class="label">Current version</div><div class="value">v${escapeHtml(current)}</div></div>
+      <div class="update-version"><div class="label">Latest on PyPI</div><div class="value">${latest ? "v" + escapeHtml(latest) : "—"}</div></div>
+    </div>
+    <div class="kv" style="margin-bottom:12px">
+      <span class="k">Install source</span><span class="v">${escapeHtml(info.install_method || "PyPI")}</span>
+      <span class="k">Project</span><span class="v"><a href="${escapeHtml(info.project_url || "https://pypi.org/project/superagent-desktop/")}" rel="noreferrer">superagent-desktop</a></span>
+    </div>
+    ${note}
+    ${state.message && busy ? `<div class="help">${escapeHtml(state.message)}</div>` : ""}
+    ${state.logTail ? `<pre class="update-log">${escapeHtml(state.logTail)}</pre>` : ""}
+    <div id="update-error" class="form-error hidden"></div>
+    <div class="modal-actions">
+      <span class="spacer"></span>
+      <button class="ghost-btn" data-modal-close>Close</button>
+      ${action}
+    </div>`);
+  const recheck = $("#update-recheck");
+  if (recheck) recheck.addEventListener("click", () => openUpdateModal(true));
+  const install = $("#update-install");
+  if (install) {
+    install.addEventListener("click", async () => {
+      renderUpdateModal(info, { phase: "installing", message: "Running pip install…" });
+      try {
+        const result = await api.runUpdate();
+        if (result && result.updated) {
+          renderUpdateModal(info, {
+            phase: "relaunching",
+            message: result.message || "",
+            logTail: result.log_tail || "",
+          });
+          waitForRelaunch(latest);
+          return;
+        }
+        toast(result.message || "SuperAgent is already up to date.", "ok");
+        openUpdateModal(true);
+      } catch (err) {
+        renderUpdateModal(info, { error: err.message });
+      }
+    });
+  }
+}
+
+function waitForRelaunch(expectedVersion) {
+  const started = Date.now();
+  const check = async () => {
+    if (Date.now() - started > 60000) {
+      const box = $("#update-error");
+      if (box) {
+        box.textContent = "The new version did not come online. Close and relaunch SuperAgent manually.";
+        box.classList.remove("hidden");
+      }
+      return;
+    }
+    try {
+      const res = await fetch("/api/state", { headers: { "X-SuperAgent-Token": TOKEN } });
+      if (res.ok) {
+        const data = await res.json();
+        if (!expectedVersion || data.version === expectedVersion) {
+          location.reload();
+          return;
+        }
+      }
+    } catch { /* server is restarting */ }
+    setTimeout(check, 600);
+  };
+  setTimeout(check, 1500);
+}
+
+async function openUpdateModal(refresh = false) {
+  openModal(`${modalHead("Update SuperAgent", "Check PyPI for the latest release and install it in place.")}
+    <div class="modal-busy">Checking PyPI for updates…</div>
+    <div class="modal-actions"><span class="spacer"></span><button class="ghost-btn" data-modal-close>Close</button></div>`);
+  let info;
+  try {
+    info = await api.updateInfo(refresh);
+  } catch (err) {
+    renderUpdateModal({ current_version: store.state.version, error: err.message }, { error: err.message });
+    return;
+  }
+  renderUpdateModal(info);
+  if (info.update_available) {
+    els["update-btn"].classList.add("has-update");
+    els["update-btn"].title = `Update available: v${info.latest_version}`;
+  } else if (!info.error) {
+    els["update-btn"].classList.remove("has-update");
+    els["update-btn"].title = "Check for updates";
+  }
+}
+
+// ---------------------------------------------------------------------------
 // hosts modal
 // ---------------------------------------------------------------------------
 
@@ -2329,6 +2453,7 @@ function bindEvents() {
   els["settings-btn"].addEventListener("click", () => openSettingsModal());
   els["providers-btn"].addEventListener("click", () => openProvidersModal());
   els["topbar-settings-btn"].addEventListener("click", () => openSettingsModal());
+  els["update-btn"].addEventListener("click", () => openUpdateModal());
   els["theme-toggle"].addEventListener("click", cycleTheme);
   els["drawer-toggle"].addEventListener("click", () => {
     if (!store.chat) return;
@@ -2510,6 +2635,13 @@ async function boot() {
   }
   // Refresh sessions when the window regains focus.
   window.addEventListener("focus", () => { if (store.activeHostId) refreshSessionsSafe(); });
+  // Quietly check PyPI once at startup for an update badge.
+  api.updateInfo().then((info) => {
+    if (info.update_available) {
+      els["update-btn"].classList.add("has-update");
+      els["update-btn"].title = `Update available: v${info.latest_version}`;
+    }
+  }).catch(() => {});
 }
 
 boot();

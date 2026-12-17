@@ -16,6 +16,8 @@ from superagent import config as config_mod
 from superagent import hosts as hosts_mod
 from superagent.manager import Manager
 from superagent.server import start_server
+from superagent.updater import Updater, UpdaterError
+from superagent import shell as shell_mod
 
 
 class MockLLM:
@@ -221,6 +223,13 @@ class HostBuilderTest(SuperAgentBase):
             zip_spec, host, ["--protocol", "--allowed-dir",
                              hosts_mod.WORKDIR_PLACEHOLDER])
         self.assertIn('"$HOME"/.local/share/superagent/mini_code.pyz', cmd)
+
+    def test_app_icon_assets_exist(self):
+        for name in ("icon.png", "icon.ico", "icon.icns"):
+            path = shell_mod._icon_file(name)
+            self.assertTrue(path, name)
+            self.assertTrue(os.path.isfile(path), name)
+            self.assertGreater(os.path.getsize(path), 1000, name)
 
     def test_build_zipapp_runs(self):
         source = hosts_mod.resolve_local_source()
@@ -714,11 +723,117 @@ class FakeSshTest(SuperAgentBase):
             self.manager.close_chat(snapshot["id"])
 
 
+class UpdaterTest(SuperAgentBase):
+    def _serve_pypi(self, version):
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                return
+
+            def do_GET(self):
+                body = json.dumps({"info": {"version": version}}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        server.daemon_threads = True
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return f"http://127.0.0.1:{server.server_address[1]}/json"
+
+    def test_check_and_install_schedules_relaunch(self):
+        pypi_url = self._serve_pypi("9.9.9")
+        calls = []
+        relaunched = threading.Event()
+
+        class Runner:
+            def __call__(self, command, **kwargs):
+                calls.append(list(command))
+                return __import__("subprocess").CompletedProcess(
+                    command, 0, stdout="Successfully installed", stderr="")
+
+        updater = Updater(
+            on_relaunch=relaunched.set, pypi_url=pypi_url,
+            current_version="0.1.3", frozen=False, runner=Runner(),
+            relaunch_delay=0.05)
+        info = updater.check(refresh=True)
+        self.assertEqual(info["current_version"], "0.1.3")
+        self.assertEqual(info["latest_version"], "9.9.9")
+        self.assertTrue(info["update_available"])
+        self.assertTrue(info["can_update"])
+        self.assertIsNone(info["error"])
+        result = updater.install_latest()
+        self.assertTrue(result["ok"])
+        self.assertTrue(result["updated"])
+        self.assertEqual(result["latest_version"], "9.9.9")
+        self.assertTrue(calls)
+        self.assertIn("superagent-desktop", calls[0])
+        self.assertIn("--upgrade", calls[0])
+        self.assertTrue(relaunched.wait(2.0))
+
+    def test_up_to_date_and_frozen_builds(self):
+        pypi_url = self._serve_pypi("0.1.3")
+        calls = []
+
+        class Runner:
+            def __call__(self, command, **kwargs):
+                calls.append(list(command))
+                return __import__("subprocess").CompletedProcess(
+                    command, 0, stdout="", stderr="")
+
+        updater = Updater(pypi_url=pypi_url, current_version="0.1.3",
+                          frozen=False, runner=Runner())
+        info = updater.check(refresh=True)
+        self.assertFalse(info["update_available"])
+        result = updater.install_latest()
+        self.assertTrue(result["ok"])
+        self.assertFalse(result["updated"])
+        self.assertEqual(calls, [])
+        frozen = Updater(pypi_url=pypi_url, current_version="0.1.0",
+                         frozen=True, runner=Runner())
+        self.assertFalse(frozen.check(refresh=True)["can_update"])
+        with self.assertRaises(UpdaterError):
+            frozen.install_latest()
+
+    def test_check_handles_network_errors(self):
+        updater = Updater(pypi_url="http://127.0.0.1:1/json",
+                          current_version="0.1.0", frozen=False)
+        info = updater.check(refresh=True)
+        self.assertIsNone(info["latest_version"])
+        self.assertFalse(info["update_available"])
+        self.assertIn("Could not check PyPI", info["error"])
+
+
 class ServerTest(SuperAgentBase):
     def test_http_auth_state_chat_and_sse(self):
         self.llm = MockLLM([{"text": "via http"}])
         manager = self.local_manager()
-        server = start_server(manager, port=0)
+
+        class FakeUpdater:
+            called = False
+
+            def check(self, refresh=False):
+                return {
+                    "current_version": "0.1.0",
+                    "latest_version": "0.2.0",
+                    "update_available": True,
+                    "can_update": True,
+                    "frozen": False,
+                    "install_method": "PyPI (superagent-desktop)",
+                    "project_url": "https://pypi.org/project/superagent-desktop/",
+                    "error": None,
+                }
+
+            def install_latest(self):
+                self.called = True
+                return {"ok": True, "updated": False,
+                        "message": "Already up to date."}
+
+        fake_updater = FakeUpdater()
+        server = start_server(manager, port=0, updater=fake_updater)
         port = server.server_address[1]
         token = server.token
         thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -761,6 +876,14 @@ class ServerTest(SuperAgentBase):
             # Traversal is blocked.
             status, _ = request("/static/../server.py", auth=False, raw=True)
             self.assertIn(status, (403, 404))
+            status, update_info = request("/api/update?refresh=1")
+            self.assertEqual(status, 200)
+            self.assertTrue(update_info["update_available"])
+            self.assertEqual(update_info["latest_version"], "0.2.0")
+            status, update_result = request("/api/update", "POST", {})
+            self.assertEqual(status, 200)
+            self.assertFalse(update_result["updated"])
+            self.assertTrue(fake_updater.called)
             status, provider = request("/api/providers", "POST", {
                 "name": "HTTP Provider", "base_url": self.llm.url,
                 "model": "mock-model", "api_key": "sk-http-secret-9999",

@@ -18,6 +18,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from .manager import ChatError, Manager, NotFoundError
 from .hosts import HostError
+from .updater import Updater, UpdaterError
 
 WEB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
 
@@ -34,10 +35,11 @@ class SuperAgentServer(ThreadingHTTPServer):
     allow_reuse_address = True
 
     def __init__(self, manager: Manager, host="127.0.0.1", port=0,
-                 token=None, web_dir=None):
+                 token=None, web_dir=None, updater=None):
         self.manager = manager
         self.token = token or secrets.token_urlsafe(24)
         self.web_dir = web_dir or WEB_DIR
+        self.updater = updater or Updater()
         super().__init__((host, int(port)), Handler)
 
 
@@ -139,6 +141,8 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(404, {"error": str(exc)})
         except HostError as exc:
             self._send_json(502, {"error": str(exc)})
+        except UpdaterError as exc:
+            self._send_json(400, {"error": str(exc), "ok": False})
         except ChatError as exc:
             self._send_json(400, {"error": str(exc)})
         except (BrokenPipeError, ConnectionResetError):
@@ -200,6 +204,10 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/providers":
             self._send_json(200, self.manager.providers_state())
             return
+        if path == "/api/update":
+            refresh = (query.get("refresh") or [""])[0] in ("1", "true", "yes")
+            self._send_json(200, self.server.updater.check(refresh=refresh))
+            return
         if len(parts) == 4 and parts[:2] == ["api", "hosts"] and \
                 parts[3] == "sessions":
             workdir = (query.get("workdir") or [""])[0] or None
@@ -243,6 +251,10 @@ class Handler(BaseHTTPRequestHandler):
             payload = self._read_json()
             self._send_json(200, self.manager.set_default_provider(
                 payload.get("id") or None))
+            return
+        if path == "/api/update":
+            self._read_json()
+            self._send_json(200, self.server.updater.install_latest())
             return
         if len(parts) == 4 and parts[:2] == ["api", "hosts"]:
             host_id, action = parts[2], parts[3]
@@ -364,6 +376,6 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def start_server(manager, host="127.0.0.1", port=0, token=None,
-                 web_dir=None):
+                 web_dir=None, updater=None):
     return SuperAgentServer(manager, host=host, port=port, token=token,
-                            web_dir=web_dir)
+                            web_dir=web_dir, updater=updater)

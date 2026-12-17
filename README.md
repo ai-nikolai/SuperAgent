@@ -51,6 +51,11 @@ fast web UI served from your own machine and shown in a native window.
   (name, base URL, model, API key) with a default for new sessions; pick one
   when starting a chat or apply it live to an existing session. Keys stay
   local in the 0600 config file and are never returned to the browser.
+- **In-app updates** — the update button in the top bar checks PyPI, shows
+  whether a newer release exists, installs it with `pip`, and relaunches the
+  server on the same port/token; the open window reloads into the new version.
+- **Crescent app icon** — solar crescent icon in the favicon, UI, macOS
+  Dock/WKWebView shell, Windows/Linux executable icon and single-file builds.
 - **Really minimal UI** — a session rail, streaming transcript with tool cards
   and diffs, inline permission prompts, a context drawer (plan, todos,
   background tasks, tokens, context window) and context-aware settings overlays.
@@ -237,11 +242,13 @@ superagent/
   server.py      ThreadingHTTPServer + SSE, token auth, static web UI
   shell.py       native window launchers (macOS WKWebView Swift shell,
                  pywebview, Chromium --app, browser fallback)
+  updater.py     PyPI version check + pip self-update + relaunch hook
   _vendor/       vendored mini-code runtime fallback (+ README)
   web/           index.html, styles.css, app.js (vanilla ES module)
 scripts/
   build_app.py   PyInstaller single-file app build + smoke tests
   app_entry.py   frozen-app launcher
+  generate_icons.py  stdlib generator for icon.png / .ico / .icns
 docs/screenshots/ real UI screenshots used in this README
 ```
 
@@ -270,11 +277,12 @@ python3.12 -m unittest discover -s tests -v
 ```
 
 The test suite covers the HTTP API/SSE/auth, streaming chat flow, permissions,
-cancel + auto-reconnect, external tool providers (via mini-code's tests),
-zipapp building, the bundled mini-code runtime, and a simulated SSH host (a
-fake `ssh` binary executing the remote command) including remote installation,
-probing, sessions and reconnect. It runs against the bundled runtime when no
-sibling `mini-code-cli` checkout is present.
+cancel + auto-reconnect, full session settings, global model providers, update
+checking/install/relaunch scheduling, external tool providers (via mini-code's
+tests), zipapp building, the bundled mini-code runtime, and a simulated SSH
+host (a fake `ssh` binary executing the remote command) including remote
+installation, probing, sessions and reconnect. It runs against the bundled
+runtime when no sibling `mini-code-cli` checkout is present.
 
 ## License
 

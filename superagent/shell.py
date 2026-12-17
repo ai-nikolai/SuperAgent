@@ -29,9 +29,11 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigati
     var window: NSWindow!
     var webView: WKWebView!
     let homeURL: URL
+    let iconPath: String
 
-    init(initialURL: URL) {
+    init(initialURL: URL, iconPath: String) {
         self.homeURL = initialURL
+        self.iconPath = iconPath
         super.init()
     }
 
@@ -54,6 +56,9 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigati
         window.delegate = self
         window.makeKeyAndOrderFront(nil)
         webView.load(URLRequest(url: homeURL))
+        if !iconPath.isEmpty, let icon = NSImage(contentsOfFile: iconPath) {
+            NSApp.applicationIconImage = icon
+        }
         NSApp.activate(ignoringOtherApps: true)
         setupMenu()
     }
@@ -114,9 +119,10 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigati
 
 let arguments = CommandLine.arguments
 let target = arguments.count > 1 ? arguments[1] : "about:blank"
+let iconPath = arguments.count > 2 ? arguments[2] : ""
 let url = URL(string: target) ?? URL(string: "about:blank")!
 let app = NSApplication.shared
-let delegate = AppDelegate(initialURL: url)
+let delegate = AppDelegate(initialURL: url, iconPath: iconPath)
 app.delegate = delegate
 app.setActivationPolicy(.regular)
 app.run()
@@ -144,6 +150,26 @@ def _swiftc():
         except Exception:
             pass
     return None
+
+
+_ACTIVE_WINDOW_PID = None
+
+
+def active_window_pid():
+    """PID of the native window subprocess, if SuperAgent owns one."""
+    return _ACTIVE_WINDOW_PID
+
+
+def _icon_file(name):
+    roots = [os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")]
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        roots.append(os.path.join(meipass, "superagent", "web"))
+    for root in roots:
+        candidate = os.path.join(root, name)
+        if os.path.isfile(candidate):
+            return candidate
+    return ""
 
 
 def _bundled_shell_binary():
@@ -245,8 +271,9 @@ def _launch_chromium_app(url):
         return None
     profile = os.path.join(_cache_dir(), "chromium-profile")
     os.makedirs(profile, exist_ok=True)
+    global _ACTIVE_WINDOW_PID
     try:
-        return subprocess.call([
+        process = subprocess.Popen([
             binary,
             f"--app={url}",
             "--window-size=1380,900",
@@ -254,6 +281,14 @@ def _launch_chromium_app(url):
             "--no-first-run",
             "--no-default-browser-check",
         ])
+        _ACTIVE_WINDOW_PID = process.pid
+        try:
+            return process.wait()
+        except KeyboardInterrupt:
+            process.terminate()
+            return 0
+        finally:
+            _ACTIVE_WINDOW_PID = None
     except Exception:
         return None
 
@@ -266,10 +301,19 @@ def launch_window(url, mode=None):
     if mode in ("auto", "webkit") and sys.platform == "darwin":
         binary = _macos_webkit_binary()
         if binary:
+            global _ACTIVE_WINDOW_PID
+            icon_path = _icon_file("icon.png")
+            command = [binary, url] + ([icon_path] if icon_path else [])
             try:
-                return subprocess.call([binary, url])
-            except KeyboardInterrupt:
-                return 0
+                process = subprocess.Popen(command)
+                _ACTIVE_WINDOW_PID = process.pid
+                try:
+                    return process.wait()
+                except KeyboardInterrupt:
+                    process.terminate()
+                    return 0
+                finally:
+                    _ACTIVE_WINDOW_PID = None
             except Exception as exc:
                 sys.stderr.write(
                     f"SuperAgent: native shell failed ({exc}); falling back\n")

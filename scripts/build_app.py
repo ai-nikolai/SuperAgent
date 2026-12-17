@@ -79,6 +79,13 @@ def main(argv=None):
             "--collect-submodules", "superagent._vendor.mini_code_cli",
             "--hidden-import", "superagent._vendor.mini_code_cli.agent_loop",
         ]
+        icon = None
+        if sys.platform == "darwin":
+            icon = ROOT / "superagent" / "web" / "icon.icns"
+        elif os.name == "nt":
+            icon = ROOT / "superagent" / "web" / "icon.ico"
+        if icon is not None and icon.is_file():
+            pyinstaller_args += ["--icon", str(icon)]
         for src, dest in add_data:
             pyinstaller_args += [
                 "--add-data", f"{src}{os.pathsep}{dest}"]

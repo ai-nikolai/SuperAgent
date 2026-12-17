@@ -2,14 +2,16 @@
 from __future__ import annotations
 
 import argparse
-import signal
+import os
 import sys
 import threading
+import time
 
 from . import __version__
 from . import shell as shell_mod
 from .manager import Manager
 from .server import start_server
+from .updater import Updater
 
 
 def parse_args(argv=None):
@@ -19,7 +21,7 @@ def parse_args(argv=None):
     parser.add_argument("--version", action="store_true",
                         help="print the version and exit")
     parser.add_argument("--port", type=int,
-                        default=int(__import__("os").environ.get("SUPERAGENT_PORT", "0")),
+                        default=int(os.environ.get("SUPERAGENT_PORT", "0")),
                         help="local HTTP port (default: 0 = pick a free port)")
     parser.add_argument("--host", default="127.0.0.1",
                         help="bind address for the local UI server (default 127.0.0.1)")
@@ -32,6 +34,10 @@ def parse_args(argv=None):
     parser.add_argument("--token", default=None,
                         help="fixed API token (default: random per launch)")
     parser.add_argument("--ready-file", default=None,
+                        help=argparse.SUPPRESS)
+    parser.add_argument("--relaunch", action="store_true",
+                        help=argparse.SUPPRESS)
+    parser.add_argument("--attach-window-pid", type=int, default=None,
                         help=argparse.SUPPRESS)
     return parser.parse_args(argv)
 
@@ -48,6 +54,31 @@ def _run_mini_code_worker(argv):
     sys.argv = ["mini-code"] + list(argv)
     result = agent_loop.main()
     return int(result) if isinstance(result, int) else 0
+
+
+def _pid_alive(pid):
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+def _wait_for_pid(pid):
+    """Wait until the shell/window process ``pid`` exits."""
+    while True:
+        try:
+            done, _ = os.waitpid(pid, os.WNOHANG)
+            if done == pid:
+                return
+        except ChildProcessError:
+            if not _pid_alive(pid):
+                return
+        except OSError:
+            return
+        if not _pid_alive(pid):
+            return
+        time.sleep(0.5)
 
 
 def main(argv=None):
@@ -68,12 +99,46 @@ def main(argv=None):
     port = server.server_address[1]
     display_host = "127.0.0.1" if args.host in ("0.0.0.0", "::") else args.host
     url = f"http://{display_host}:{port}/?token={server.token}"
-    if args.ready_file:
+
+    def write_ready_file():
+        if not args.ready_file:
+            return
         try:
             with open(args.ready_file, "w", encoding="utf-8") as handle:
                 handle.write(url + "\n")
         except OSError:
             pass
+
+    write_ready_file()
+
+    def relaunch_process():
+        """Re-exec the app on the same port/token after an update."""
+        window_pid = args.attach_window_pid
+        if window_pid is None:
+            try:
+                window_pid = shell_mod.active_window_pid()
+            except Exception:
+                window_pid = None
+        base = ([sys.executable] if getattr(sys, "frozen", False)
+                else [sys.executable, "-m", "superagent"])
+        common = ["--host", args.host, "--port", str(port),
+                  "--token", server.token]
+        if args.server_only or args.shell == "none":
+            command = base + common + ["--server-only", "--relaunch"]
+        elif window_pid:
+            command = base + common + ["--relaunch", "--attach-window-pid",
+                                       str(window_pid)]
+        else:
+            # In-process windows (pywebview) and browser fallback cannot
+            # survive exec; start a fresh window on the same URL.
+            command = base + common + ["--shell", args.shell]
+        try:
+            os.execve(command[0], command, dict(os.environ))
+        except Exception as exc:  # noqa: BLE001
+            sys.stderr.write(
+                f"SuperAgent: could not relaunch after update: {exc}\n")
+
+    server.updater = Updater(on_relaunch=relaunch_process)
 
     thread = threading.Thread(target=server.serve_forever,
                               name="superagent-http", daemon=True)
@@ -90,7 +155,17 @@ def main(argv=None):
             pass
         manager.close_all()
 
-    if args.server_only or args.shell == "none":
+    if args.relaunch and args.attach_window_pid:
+        # The existing window survived our exec and reloads on its own; keep
+        # serving until the user closes it.
+        try:
+            _wait_for_pid(args.attach_window_pid)
+        except KeyboardInterrupt:
+            pass
+        cleanup()
+        return 0
+
+    if args.server_only or args.shell == "none" or args.relaunch:
         try:
             while True:
                 threading.Event().wait(1.0)
