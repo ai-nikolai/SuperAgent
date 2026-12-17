@@ -1,5 +1,5 @@
 [project]
-name = "superagent"
+name = "superagent-desktop"
 version = "0.1.0"
 description = "SuperAgent - a minimal local desktop app for mini-code (local and SSH hosts)"
 readme = "README.md"
@@ -20,6 +20,10 @@ classifiers = [
     "Operating System :: POSIX :: Linux",
     "Topic :: Desktop Environment",
 ]
+
+[project.urls]
+Homepage = "https://github.com/ai-nikolai/SuperAgent"
+Repository = "https://github.com/ai-nikolai/SuperAgent"
 
 [project.optional-dependencies]
 # Optional native window backend; macOS uses a built-in WKWebView shell with

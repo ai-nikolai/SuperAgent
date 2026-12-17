@@ -9,3 +9,6 @@ build/
 .venv/
 venv/
 .DS_Store
+
+# Local secrets / API keys
+api_keys.sh

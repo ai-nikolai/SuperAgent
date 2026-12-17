@@ -32,7 +32,19 @@ fast web UI served from your own machine and shown in a native window.
   `swiftc` is unavailable, SuperAgent falls back to `pywebview` (optional
   extra), a Chromium `--app` window, or the default browser.
 
-## Run
+## Install from PyPI
+
+The PyPI distribution is named **`superagent-desktop`** (the `superagent`
+name on PyPI was already taken); it installs the `superagent` command:
+
+```bash
+pipx install superagent-desktop
+# or
+pip install --user superagent-desktop
+superagent
+```
+
+## Run from a checkout
 
 ```bash
 cd SuperAgent
