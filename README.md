@@ -47,10 +47,11 @@ fast web UI served from your own machine and shown in a native window.
   compaction strategy, tool/permission flags, runtime recovery strategy, todo
   tracking and scratchpad, each with a plain-language description and strategy
   explanations.
-- **Global model providers** — save reusable OpenAI-compatible endpoints
-  (name, base URL, model, API key) with a default for new sessions; pick one
-  when starting a chat or apply it live to an existing session. Keys stay
-  local in the 0600 config file and are never returned to the browser.
+- **Global model providers** — save any number of reusable OpenAI-compatible
+  endpoints (name, base URL, model, API key) with a default for new sessions;
+  pick one when starting a chat, with a refresh button on the provider dropdown
+  and in the Providers panel. Keys stay local in the 0600 config file and are
+  never returned to the browser.
 - **In-app updates** — the update button in the top bar checks PyPI, shows
   whether a newer release exists, installs it with `pip`, and relaunches the
   server on the same port/token; the open window reloads into the new version.
@@ -173,12 +174,12 @@ on every push, pull request and manual dispatch:
    for other prompts).
 4. Use the **Context** drawer for the plan/goal, todo list, background tasks,
    token usage and context-window occupancy. Open **Session settings** (gear
-   in the top bar or the sidebar) for every mini-code setting: model/URL/key
-   (or apply a global provider), generation limits, plan strategy +
-   strict verification + nudge options, compaction strategy, shell/subagent/
-   skill/permission flags, runtime recovery strategy, todo tracking, scratchpad
-   and display. Use **Providers** in the sidebar to manage global model
-   endpoints and choose the default for new sessions.
+   in the top bar or the sidebar) for mini-code's actual per-session settings:
+   generation limits, plan strategy + strict verification + nudge options,
+   compaction strategy, shell/subagent/skill/permission flags, runtime
+   recovery strategy, todo tracking, scratchpad and display. Use **Providers**
+   in the sidebar to manage global model endpoints (add as many as you need)
+   and choose the default for new sessions.
 5. Slash commands like `/help`, `/plan`, `/context`, `/todo`, `/background`,
    `/history`, `/reset`, `/image` work in the composer just as in the CLI.
 

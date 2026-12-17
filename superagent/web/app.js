@@ -205,9 +205,6 @@ const api = {
   setSettings: (id, changes) => api.request(`/api/chats/${encodeURIComponent(id)}/settings`, {
     method: "POST", body: { changes },
   }),
-  applyProvider: (id, providerId) => api.request(`/api/chats/${encodeURIComponent(id)}/apply-provider`, {
-    method: "POST", body: { provider_id: providerId },
-  }),
   refresh: (id) => api.request(`/api/chats/${encodeURIComponent(id)}/refresh`, {
     method: "POST", body: {},
   }),
@@ -1125,10 +1122,13 @@ function openNewChatModal(prefill = {}) {
         </div>
         <div>
           <label class="field-label" for="nc-provider">Model provider</label>
-          <select id="nc-provider" class="input">
-            <option value="">mini-code settings / custom</option>
-            ${providerList.map((p) => `<option value="${escapeHtml(p.id)}" ${p.id === initialProviderId ? "selected" : ""}>${escapeHtml(p.name)}${p.id === store.state.default_provider ? " (default)" : ""} — ${escapeHtml(providerSummary(p))}</option>`).join("")}
-          </select>
+          <div class="select-refresh-row">
+            <select id="nc-provider" class="input">
+              <option value="">mini-code settings / custom</option>
+              ${providerList.map((p) => `<option value="${escapeHtml(p.id)}" ${p.id === initialProviderId ? "selected" : ""}>${escapeHtml(p.name)}${p.id === store.state.default_provider ? " (default)" : ""} — ${escapeHtml(providerSummary(p))}</option>`).join("")}
+            </select>
+            <button type="button" class="icon-btn refresh-btn" id="nc-refresh-providers" title="Refresh providers" aria-label="Refresh providers">↻</button>
+          </div>
         </div>
       </div>
       <div class="help" id="nc-provider-help" style="margin-top:6px">${escapeHtml(initialProviderHelp)}</div>
@@ -1178,12 +1178,40 @@ function openNewChatModal(prefill = {}) {
       urlInput.value = customUrl;
       keyInput.value = options.api_key || "";
       keyInput.placeholder = "leave blank to use stored key";
-      help.textContent = providerList.length
+      help.textContent = providers().length
         ? "Uses this session's mini-code settings unless overridden below."
         : "No global providers configured yet — add one from Providers in the sidebar.";
     }
   };
   $("#nc-provider").addEventListener("change", syncProviderFields);
+  $("#nc-refresh-providers").addEventListener("click", async () => {
+    const btn = $("#nc-refresh-providers");
+    const select = $("#nc-provider");
+    const previous = select.value;
+    btn.disabled = true;
+    btn.classList.add("spinning");
+    try {
+      const res = await api.providers();
+      store.state.providers = res.providers || [];
+      store.state.default_provider = res.default_provider || null;
+      const available = providers();
+      const preferred = providerById(store.state.default_provider)
+        ? store.state.default_provider : "";
+      const selected = available.some((p) => p.id === previous)
+        ? previous
+        : (available.some((p) => p.id === preferred) ? preferred : "");
+      select.innerHTML = `<option value="">mini-code settings / custom</option>` +
+        available.map((p) => `<option value="${escapeHtml(p.id)}">${escapeHtml(p.name)}${p.id === store.state.default_provider ? " (default)" : ""} — ${escapeHtml(providerSummary(p))}</option>`).join("");
+      select.value = selected;
+      syncProviderFields();
+      toast("Providers refreshed", "ok");
+    } catch (err) {
+      toast(err.message, "error");
+    } finally {
+      btn.disabled = false;
+      btn.classList.remove("spinning");
+    }
+  });
   const submit = async () => {
     const btn = $("#nc-create");
     const errBox = $("#nc-error");
@@ -1298,18 +1326,7 @@ function settingMeta(name) {
 async function openSettingsModal() {
   const chat = store.chat;
   if (!chat) return;
-  const providerList = providers();
   openModal(`${modalHead("Session settings", "All mini-code session settings, strategies and limits are stored with this session.")}
-    ${providerList.length ? `<div class="provider-apply">
-      <label class="field-label" for="settings-provider">Apply a global model provider</label>
-      <div class="inline-row">
-        <select id="settings-provider" class="input">
-          ${providerList.map((p) => `<option value="${escapeHtml(p.id)}" ${p.id === (chat.provider_id || store.state.default_provider) ? "selected" : ""}>${escapeHtml(p.name)}${p.has_api_key ? " · key saved" : ""} — ${escapeHtml(providerSummary(p))}</option>`).join("")}
-        </select>
-        <button class="ghost-btn" id="settings-apply-provider" type="button">Apply</button>
-      </div>
-      <div class="help">Replaces this session's model, server URL and saved API key with the provider's values.</div>
-    </div>` : `<div class="provider-apply"><span class="field-label">Model providers</span><div class="help">No global providers configured yet. Use <strong>Providers</strong> in the sidebar to save reusable model endpoints.</div></div>`}
     <div id="settings-body"><div class="modal-busy">Loading settings…</div></div>
     <div id="settings-error" class="form-error hidden"></div>
     <div class="modal-actions">
@@ -1318,26 +1335,6 @@ async function openSettingsModal() {
       <button class="ghost-btn" data-modal-close>Cancel</button>
       <button class="primary-btn" id="settings-save" disabled>Save changes</button>
     </div>`, { wide: true });
-  const applyBtn = $("#settings-apply-provider");
-  if (applyBtn) {
-    applyBtn.addEventListener("click", async () => {
-      const providerId = $("#settings-provider").value;
-      if (!providerId) return;
-      applyBtn.disabled = true;
-      applyBtn.textContent = "Applying…";
-      try {
-        await api.applyProvider(chat.id, providerId);
-        toast("Provider applied to session", "ok");
-        await openSettingsModal();
-      } catch (err) {
-        applyBtn.disabled = false;
-        applyBtn.textContent = "Apply";
-        const box = $("#settings-error");
-        if (box) { box.textContent = err.message; box.classList.remove("hidden"); }
-        else toast(err.message, "error");
-      }
-    });
-  }
   let settings = [];
   try {
     const data = await api.settings(chat.id);
@@ -1512,7 +1509,10 @@ function renderProvidersModal() {
         <span class="provider-detail">${escapeHtml(provider.model || "server default model")} · ${escapeHtml(provider.base_url || "")}${provider.has_api_key ? " · key saved" : ""}</span>
         ${store.state.default_provider === provider.id ? `<span class="default-star" title="Default provider">★</span>` : ""}
       </div>`).join("") || `<div class="help">No providers yet. Add your first OpenAI-compatible endpoint below.</div>`}
-      <button class="ghost-btn" id="provider-add" type="button" style="align-self:flex-start">+ Add provider</button>
+      <div class="provider-list-actions">
+        <button class="ghost-btn" id="provider-add" type="button">+ Add provider</button>
+        <button class="ghost-btn" id="provider-refresh" type="button" title="Reload providers from the server">↻ Refresh</button>
+      </div>
     </div>
     <div class="modal-section">
       <div class="row2">
@@ -1609,6 +1609,34 @@ function renderProvidersModal() {
     ms.deleteArmed = false;
     ms.draft = providerDraftFrom(null);
     renderProvidersModal();
+  });
+  $("#provider-refresh").addEventListener("click", async () => {
+    const btn = $("#provider-refresh");
+    const keepId = !ms.editingNew ? ms.selectedId : null;
+    btn.disabled = true;
+    btn.classList.add("spinning");
+    try {
+      const res = await api.providers();
+      store.state.providers = res.providers || [];
+      store.state.default_provider = res.default_provider || null;
+      const available = providers();
+      const preferred = (keepId && available.some((p) => p.id === keepId))
+        ? keepId
+        : (available.some((p) => p.id === store.state.default_provider)
+          ? store.state.default_provider
+          : (available[0] ? available[0].id : null));
+      const next = available.find((p) => p.id === preferred) || null;
+      ms.selectedId = next ? next.id : null;
+      ms.editingNew = !next;
+      ms.deleteArmed = false;
+      ms.draft = providerDraftFrom(next);
+      renderProvidersModal();
+      toast("Provider settings refreshed", "ok");
+    } catch (err) {
+      btn.disabled = false;
+      btn.classList.remove("spinning");
+      toast(err.message, "error");
+    }
   });
   $("#pf-default")?.addEventListener("change", () => {
     const attrs = readDraft();
@@ -1951,7 +1979,7 @@ function renderHostsModal() {
       const b = $(`#${id}`); if (b) b.disabled = busy;
     }
   };
-  $("#host-kind").addEventListener("change", () => {
+  $("#hf-kind").addEventListener("change", () => {
     ms.draft = readDraft();
     ms.draft.kind = $("#hf-kind").value;
     if (draft.kind !== ms.draft.kind) ms.probe = null;

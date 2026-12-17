@@ -72,6 +72,15 @@ def _is_internal_user_message(text):
                for prefix in _INTERNAL_USER_PREFIXES)
 
 
+def _public_options(options):
+    """Copy of chat options with secret API keys redacted."""
+    result = copy.deepcopy(options or {})
+    key = result.pop("api_key", "")
+    if key:
+        result["api_key_present"] = True
+    return result
+
+
 def _tool_result_ok(result):
     text = "" if result is None else str(result)
     return not text.startswith(("Error", "User denied", "Command refused",
@@ -240,7 +249,7 @@ class Chat:
             "provider_id": self.provider_id,
             "title": self.title or "New session",
             "workdir": self.workdir,
-            "options": copy.deepcopy(self.options),
+            "options": _public_options(self.options),
             "created_at": self.created_at,
             "state": copy.deepcopy(self.state),
             "transcript": list(self.transcript),
@@ -273,7 +282,7 @@ class Chat:
                 "connected": self.connected,
                 "transport": dict(self.transport),
                 "created_at": self.created_at,
-                "options": copy.deepcopy(self.options),
+                "options": _public_options(self.options),
             }
 
     def subscribe(self):

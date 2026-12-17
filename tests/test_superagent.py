@@ -247,6 +247,21 @@ class HostBuilderTest(SuperAgentBase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout)["sessions"], [])
 
+    def test_multiple_hosts_can_be_added(self):
+        manager = Manager()
+        manager.upsert_host({"kind": "ssh", "name": "Server A",
+                             "ssh_target": "a@example.com",
+                             "workdir": "/srv/a"})
+        manager.upsert_host({"kind": "ssh", "name": "Server B",
+                             "ssh_target": "b@example.com",
+                             "workdir": "/srv/b"})
+        hosts = manager.state()["hosts"]
+        self.assertEqual([h["id"] for h in hosts],
+                         ["local", "server-a", "server-b"])
+        self.assertEqual([h.get("ssh_target") for h in hosts
+                          if h["kind"] == "ssh"],
+                         ["a@example.com", "b@example.com"])
+
     def test_bundled_mini_code_runtime_supports_protocol(self):
         bundled = hosts_mod.bundled_mini_code_source()
         self.assertIsNotNone(bundled)
@@ -429,6 +444,11 @@ class ChatFlowTest(SuperAgentBase):
             })
             self.assertEqual(second["default_provider"],
                              second["provider"]["id"])
+            self.assertEqual(len(second["providers"]), 2)
+            self.assertEqual(
+                [p["name"] for p in manager.providers_state()["providers"]],
+                ["Mock Provider", "Second Provider"])
+            self.assertNotIn("sk-test-secret", json.dumps(manager.state()))
             manager.apply_provider_to_chat(chat.id, second["provider"]["id"])
             deadline = time.time() + 8
             while time.time() < deadline:

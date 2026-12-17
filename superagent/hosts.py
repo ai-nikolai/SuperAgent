@@ -187,7 +187,11 @@ def resolve_local_source(host=None, config=None):
         if not candidate:
             continue
         path = expand_local_path(candidate)
-        if os.path.isdir(os.path.join(path, "mini_code_cli")):
+        package = os.path.join(path, "mini_code_cli")
+        # SuperAgent requires the headless protocol runtime; an older checkout
+        # without mini_code_cli/protocol.py must not shadow the bundled one.
+        if (os.path.isdir(package)
+                and os.path.isfile(os.path.join(package, "protocol.py"))):
             return path
     return bundled_mini_code_source()
 

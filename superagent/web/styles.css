@@ -678,3 +678,10 @@ textarea.input { min-height: 70px; resize: vertical; font-family: var(--font-mon
 .update-version .value { font-family: var(--font-mono); font-size: 14px; margin-top: 2px; color: var(--text); }
 .update-progress { display: flex; align-items: center; gap: 9px; color: var(--text-soft); font-size: 13px; padding: 10px 0; }
 .update-log { margin-top: 10px; max-height: 150px; overflow: auto; font-family: var(--font-mono); font-size: 11px; color: var(--muted); background: var(--code-bg); border: 1px solid var(--code-border); border-radius: 8px; padding: 8px 10px; white-space: pre-wrap; }
+
+/* provider refresh controls */
+.select-refresh-row { display: flex; align-items: center; gap: 6px; }
+.select-refresh-row .input { flex: 1; min-width: 0; }
+.refresh-btn { border: 1px solid var(--border); background: var(--bg); }
+.refresh-btn.spinning, #provider-refresh.spinning { animation: spin 700ms linear infinite; }
+.provider-list-actions { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
