@@ -98,7 +98,7 @@ On macOS or Linux, install the standalone single-file app (no Python required)
 with one command:
 
 ```bash
-curl -fsSL https://ai-nikolai.github.io/install.sh | sh
+curl -fsSL https://nikolairozanov.com/install.sh | sh
 ```
 
 It downloads the matching single-file build from GitHub Releases into
@@ -106,15 +106,15 @@ It downloads the matching single-file build from GitHub Releases into
 
 ```bash
 # install a specific release
-curl -fsSL https://ai-nikolai.github.io/install.sh | sh -s -- --version 0.1.12
+curl -fsSL https://nikolairozanov.com/install.sh | sh -s -- --version 0.1.14
 # install somewhere else
-curl -fsSL https://ai-nikolai.github.io/install.sh | sh -s -- --dir "$HOME/bin"
+curl -fsSL https://nikolairozanov.com/install.sh | sh -s -- --dir "$HOME/bin"
 ```
 
 Or set `SUPERAGENT_VERSION` / `SUPERAGENT_INSTALL_DIR`. On Windows (PowerShell):
 
 ```powershell
-irm https://ai-nikolai.github.io/install.ps1 | iex
+irm https://nikolairozanov.com/install.ps1 | iex
 ```
 
 The scripts are also mirrored at the repository root (`install.sh`,

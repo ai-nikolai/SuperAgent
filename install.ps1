@@ -1,7 +1,7 @@
 # Install SuperAgent as a standalone command on Windows.
 #
 # Usage (PowerShell):
-#   irm https://ai-nikolai.github.io/install.ps1 | iex
+#   irm https://nikolairozanov.com/install.ps1 | iex
 param(
   [string]$Version = $env:SUPERAGENT_VERSION,
   [string]$InstallDir = $(if ($env:SUPERAGENT_INSTALL_DIR) { $env:SUPERAGENT_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA "Programs\SuperAgent" })

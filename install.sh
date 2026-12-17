@@ -2,8 +2,8 @@
 # Install SuperAgent as a standalone command (no Python required).
 #
 # Usage:
-#   curl -fsSL https://ai-nikolai.github.io/install.sh | sh
-#   curl -fsSL https://ai-nikolai.github.io/install.sh | sh -s -- --version 0.1.12
+#   curl -fsSL https://nikolairozanov.com/install.sh | sh
+#   curl -fsSL https://nikolairozanov.com/install.sh | sh -s -- --version 0.1.14
 #
 # Environment variables:
 #   SUPERAGENT_VERSION      release version without the leading "v" (default: latest)
@@ -19,8 +19,8 @@ usage() {
 Install SuperAgent as a standalone command.
 
 Usage:
-  curl -fsSL https://ai-nikolai.github.io/install.sh | sh
-  curl -fsSL https://ai-nikolai.github.io/install.sh | sh -s -- [options]
+  curl -fsSL https://nikolairozanov.com/install.sh | sh
+  curl -fsSL https://nikolairozanov.com/install.sh | sh -s -- [options]
 
 Options:
   --version <x.y.z>   install a specific release (default: latest)
