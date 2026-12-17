@@ -150,8 +150,23 @@ def pick_local_python(host=None):
     return sys.executable
 
 
+def bundled_mini_code_source():
+    """Return the bundled mini-code checkout shipped inside SuperAgent."""
+    candidate = os.path.join(
+        os.path.dirname(os.path.abspath(__file__)), "_vendor")
+    if os.path.isdir(os.path.join(candidate, "mini_code_cli")):
+        return candidate
+    return None
+
+
 def resolve_local_source(host=None, config=None):
-    """Return a mini-code checkout path when one is available locally."""
+    """Return a mini-code checkout path when one is available locally.
+
+    Explicit checkouts and the development sibling layout are preferred; an
+    installed SuperAgent wheel falls back to the vendored runtime copy so a
+    plain `pip install superagent-desktop` can start local sessions without a
+    separate mini-code installation.
+    """
     candidates = []
     if host and host.get("mini_code_source"):
         candidates.append(host["mini_code_source"])
@@ -167,7 +182,7 @@ def resolve_local_source(host=None, config=None):
         path = expand_local_path(candidate)
         if os.path.isdir(os.path.join(path, "mini_code_cli")):
             return path
-    return None
+    return bundled_mini_code_source()
 
 
 def resolve_local_invocation(host, config=None):

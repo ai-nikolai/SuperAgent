@@ -5,7 +5,8 @@ wraps mini-code's headless NDJSON protocol (`mini-code --protocol`) in a quiet,
 fast web UI served from your own machine and shown in a native window.
 
 - **Zero required Python dependencies** — stdlib HTTP/SSE server + vanilla
-  HTML/CSS/JS UI.
+  HTML/CSS/JS UI, with a bundled compatible mini-code runtime fallback so
+  `pip install superagent-desktop` works without a separate mini-code install.
 - **Native window, not a browser tab** — on macOS SuperAgent compiles a tiny
   cached `WKWebView` shell with the system Swift toolchain; `pywebview` and a
   standalone Chromium `--app` window are supported as alternatives.
@@ -22,12 +23,16 @@ fast web UI served from your own machine and shown in a native window.
 ## Requirements
 
 - Python **3.10+**.
-- mini-code (`mini-code-cli`) available locally or on a remote host.
+- mini-code (`mini-code-cli`) for local or remote sessions.
+  - SuperAgent ships a vendored compatible mini-code runtime
+    (`superagent/_vendor/mini_code_cli`) used automatically as a fallback, so
+    a plain install can start local sessions immediately.
   - If you keep this repository next to `mini-code-cli/`, SuperAgent detects
-    the sibling checkout automatically.
-  - Otherwise install mini-code (`pip install -e ../mini-code-cli` or
-    `pip install mini-code-cli`) or set `MINI_CODE_PATH=/path/to/mini-code-cli`
-    / `mini_code_source` on a host.
+    the sibling checkout automatically; you can also point it at a checkout
+    with `MINI_CODE_PATH=/path/to/mini-code-cli` or a host's `mini_code_source`.
+  - SSH hosts still need mini-code installed remotely, or uploaded via the
+    **Install mini-code** button (which builds a zipapp from the local checkout
+    or the bundled runtime).
 - macOS: Xcode Command Line Tools (for `swiftc`) to build the native window. If
   `swiftc` is unavailable, SuperAgent falls back to `pywebview` (optional
   extra), a Chromium `--app` window, or the default browser.

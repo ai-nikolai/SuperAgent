@@ -238,6 +238,31 @@ class HostBuilderTest(SuperAgentBase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout)["sessions"], [])
 
+    def test_bundled_mini_code_runtime_supports_protocol(self):
+        bundled = hosts_mod.bundled_mini_code_source()
+        self.assertIsNotNone(bundled)
+        self.assertTrue(os.path.isdir(
+            os.path.join(bundled, "mini_code_cli")))
+        env = {
+            "PYTHONPATH": bundled,
+            "PATH": os.environ.get("PATH", ""),
+            "HOME": self.tmp,
+        }
+        result = __import__("subprocess").run(
+            [sys.executable, "-m", "mini_code_cli", "--list-sessions",
+             "--cache-dir", os.path.join(self.tmp, "empty-cache")],
+            capture_output=True, text=True, timeout=20, env=env,
+            cwd=self.tmp)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["sessions"], [])
+        help_result = __import__("subprocess").run(
+            [sys.executable, "-m", "mini_code_cli", "--help"],
+            capture_output=True, text=True, timeout=20, env=env, cwd=self.tmp)
+        self.assertEqual(help_result.returncode, 0, help_result.stderr)
+        self.assertIn("--protocol", help_result.stdout)
+        payload = hosts_mod.build_mini_code_zipapp(bundled)
+        self.assertGreater(len(payload), 1000)
+
 
 class ChatFlowTest(SuperAgentBase):
     def test_streaming_settings_and_sessions(self):
