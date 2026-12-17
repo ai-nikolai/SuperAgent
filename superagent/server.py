@@ -327,6 +327,11 @@ class Handler(BaseHTTPRequestHandler):
             self.manager.delete_host(parts[2])
             self._send_json(200, self.manager.state())
             return
+        if len(parts) == 5 and parts[:2] == ["api", "hosts"] and \
+                parts[3] == "sessions":
+            self._send_json(200, self.manager.delete_session(
+                parts[2], parts[4]))
+            return
         if len(parts) == 3 and parts[:2] == ["api", "providers"]:
             self._send_json(200, self.manager.delete_provider(parts[2]))
             return

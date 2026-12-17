@@ -59,9 +59,11 @@ fast web UI served from your own machine and shown in a native window.
   row and composer selector switch providers live and refresh provider
   definitions. Keys stay local in the 0600 config file and are never returned
   to the browser.
-- **Provider-grouped sessions** — the sidebar groups saved sessions by
-  provider in collapsible sections (with a session-settings gear next to the
-  current provider picker); the top-bar settings icon is gone and hosts,
+- **Host-grouped sessions** — the sidebar always shows every configured host
+  with its saved sessions in collapsible sections (including hosts with no
+  sessions or a connection error). Each session has a delete action with
+  confirmation; deleting the active session closes it cleanly. A
+  session-settings gear sits next to the current provider picker, and hosts,
   providers, session settings and appearance each live in one clear place.
 - **Theme picker** — Appearance opens a list of themes (System, Light, Solar
   Night) instead of cycling through them.
@@ -224,7 +226,8 @@ on every push, pull request and manual dispatch:
    verification + nudge options, compaction strategy,
    shell/subagent/skill/permission flags, runtime recovery strategy, todo
    tracking, scratchpad and display. Sessions in the sidebar are grouped by
-   provider under collapsible headers. Use **Model providers** at the bottom
+   host under collapsible headers (all hosts stay visible), and each session
+   can be deleted from its row. Use **Model providers** at the bottom
    of the sidebar to manage global endpoints (add as many as you need) and
    choose the default for new sessions.
 5. Slash commands like `/help`, `/plan`, `/context`, `/todo`, `/background`,

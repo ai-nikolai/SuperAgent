@@ -719,6 +719,77 @@ def _parse_session_list(output):
     return sessions if isinstance(sessions, list) else []
 
 
+def _clear_local_last_session_pointer(allowed_dir, session_path):
+    if not allowed_dir:
+        return
+    pointer = os.path.join(os.path.expanduser(str(allowed_dir)),
+                           ".mini", "last_session.json")
+    try:
+        with open(pointer, "r", encoding="utf-8") as handle:
+            recorded = json.load(handle).get("session_dir")
+    except (OSError, ValueError, AttributeError):
+        return
+    if not recorded:
+        return
+    try:
+        if os.path.abspath(os.path.expanduser(str(recorded))) != os.path.abspath(session_path):
+            return
+        os.unlink(pointer)
+    except OSError:
+        pass
+
+
+def delete_host_session(host, config, session_id, workdir=None, timeout=25):
+    """Delete one saved mini-code session directory on a host."""
+    session_id = str(session_id or "").strip()
+    if not session_id:
+        raise HostError("session id is required")
+    sessions = list_host_sessions(host, config, workdir=workdir,
+                                  timeout=timeout)
+    row = next((item for item in sessions
+                if isinstance(item, dict)
+                and str(item.get("id") or "") == session_id), None)
+    if row is None:
+        raise HostError(f"session {session_id!r} was not found on this host")
+    path = str(row.get("path") or "").strip()
+    if not path or os.path.basename(os.path.normpath(path)) != session_id:
+        raise HostError("refusing to delete an invalid session path")
+    allowed = str(row.get("allowed_dir") or "")
+    if host.get("kind") == "local":
+        if not os.path.isdir(path):
+            raise HostError(f"session directory not found: {path}")
+        try:
+            shutil.rmtree(path)
+        except OSError as exc:
+            raise HostError(f"could not delete session: {exc}") from exc
+        _clear_local_last_session_pointer(allowed, path)
+        return {"ok": True, "id": session_id}
+    if host.get("kind") == "ssh":
+        lines = [
+            f"target={shlex.quote(path)}",
+            f'case "$target" in */{shlex.quote(session_id)}) ;; '
+            '*) echo "invalid session path" >&2; exit 3 ;; esac',
+            'if [ ! -d "$target" ]; then '
+            'echo "session directory not found" >&2; exit 4; fi',
+            'rm -rf -- "$target"',
+        ]
+        if allowed:
+            pointer = os.path.join(allowed, ".mini", "last_session.json")
+            lines += [
+                f"ptr={shlex.quote(pointer)}",
+                'if [ -f "$ptr" ] && grep -F -- "$target" "$ptr" '
+                '>/dev/null 2>&1; then rm -f -- "$ptr"; fi',
+            ]
+        result = _ssh_run(host, "\n".join(lines), timeout=timeout)
+        if result.returncode != 0:
+            detail = (result.stderr or result.stdout or b"").decode(
+                "utf-8", "replace").strip()[:400]
+            raise HostError(
+                f"could not delete remote session: {detail or result.returncode}")
+        return {"ok": True, "id": session_id}
+    raise HostError("unknown host kind")
+
+
 # ---------------------------------------------------------------------------
 # remote bootstrap: zero-dependency zipapp
 # ---------------------------------------------------------------------------

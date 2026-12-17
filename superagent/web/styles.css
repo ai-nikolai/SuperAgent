@@ -197,9 +197,10 @@ button { cursor: pointer; }
 .sessions-head { display: flex; align-items: center; justify-content: space-between; padding: 6px 14px 6px 16px; }
 .sessions-list { flex: 1; overflow-y: auto; padding: 4px 8px 10px; min-height: 0; }
 .sessions-empty { color: var(--faint); font-size: 12.5px; padding: 16px 10px; text-align: center; line-height: 1.6; }
+.session-row { position: relative; display: flex; align-items: stretch; margin-bottom: 2px; }
 .session-item {
-  width: 100%; text-align: left; border: 0; background: transparent;
-  padding: 8px 9px; border-radius: 8px; margin-bottom: 2px;
+  width: 100%; flex: 1; min-width: 0; text-align: left; border: 0; background: transparent;
+  padding: 8px 28px 8px 9px; border-radius: 8px;
   display: block; position: relative;
   transition: background 100ms ease;
 }
@@ -209,6 +210,20 @@ button { cursor: pointer; }
   content: ""; position: absolute; left: 0; top: 9px; bottom: 9px; width: 3px;
   border-radius: 3px; background: var(--accent);
 }
+.session-delete {
+  position: absolute; right: 4px; top: 50%; transform: translateY(-50%);
+  width: 22px; height: 22px; border: 0; border-radius: 6px;
+  background: transparent; color: var(--faint); font-size: 10.5px; line-height: 1;
+  display: inline-flex; align-items: center; justify-content: center;
+  opacity: 0; transition: opacity 100ms ease, background 100ms ease, color 100ms ease;
+}
+.session-row:hover .session-delete, .session-row.active .session-delete, .session-delete:focus {
+  opacity: 1;
+}
+.session-delete:hover { color: var(--danger); background: var(--danger-soft); }
+.sessions-host-message { color: var(--faint); font-size: 11.5px; padding: 4px 9px 8px; line-height: 1.45; }
+.sessions-host-message.error { color: var(--danger); }
+.delete-session-title { font-size: 14px; font-weight: 620; margin-bottom: 3px; overflow-wrap: anywhere; }
 .session-title {
   font-size: 12.8px; font-weight: 520; color: var(--text);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;

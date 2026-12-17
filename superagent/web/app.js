@@ -186,6 +186,7 @@ const api = {
   testHost: (id) => api.request(`/api/hosts/${encodeURIComponent(id)}/test`, { method: "POST", body: {} }),
   installHost: (id) => api.request(`/api/hosts/${encodeURIComponent(id)}/install`, { method: "POST", body: {} }),
   sessions: (hostId) => api.request(`/api/hosts/${encodeURIComponent(hostId)}/sessions`),
+  deleteSession: (hostId, sessionId) => api.request(`/api/hosts/${encodeURIComponent(hostId)}/sessions/${encodeURIComponent(sessionId)}`, { method: "DELETE" }),
   providers: () => api.request("/api/providers"),
   upsertProvider: (payload) => api.request("/api/providers", { method: "POST", body: payload }),
   deleteProvider: (id) => api.request(`/api/providers/${encodeURIComponent(id)}`, { method: "DELETE" }),
@@ -235,9 +236,9 @@ const SLASH_COMMANDS = [
   ["/quit", "save and end the session"],
 ];
 
-function savedCollapsedProviders() {
+function savedCollapsedHosts() {
   try {
-    const parsed = JSON.parse(localStorage.getItem("sa.collapsedProviders") || "[]");
+    const parsed = JSON.parse(localStorage.getItem("sa.collapsedHosts") || "[]");
     return new Set(Array.isArray(parsed) ? parsed.map(String) : []);
   } catch { return new Set(); }
 }
@@ -245,9 +246,9 @@ function savedCollapsedProviders() {
 const store = {
   state: { hosts: [], last_host: "local", recent_workdirs: [], providers: [], default_provider: null, chats: [] },
   activeHostId: null,
-  sessions: [],
-  sessionsLoading: false,
-  sessionsError: "",
+  sessionsByHost: {},
+  hostSessionsMeta: {},
+  sessionsRequestId: 0,
   chatId: null,
   chat: null,
   eventSource: null,
@@ -258,7 +259,7 @@ const store = {
   theme: localStorage.getItem("sa.theme") || "auto",
   stickBottom: true,
   openTools: new Set(),
-  collapsedProviders: savedCollapsedProviders(),
+  collapsedHosts: savedCollapsedHosts(),
   pendingDraft: null,
   pendingCommand: null,
   showHome: true,
@@ -418,86 +419,113 @@ function renderSidebarProvider() {
     : "Default provider for new sessions (open a session to switch)";
 }
 
-function sessionProviderKey(session) {
-  const providerId = session && session.provider_id;
-  return providerId && providerById(providerId) ? providerId : "__manual__";
+function hostSessions(hostId) {
+  return store.sessionsByHost[hostId] || [];
 }
 
-function toggleProviderGroup(key) {
-  if (store.collapsedProviders.has(key)) store.collapsedProviders.delete(key);
-  else store.collapsedProviders.add(key);
-  localStorage.setItem("sa.collapsedProviders", JSON.stringify([...store.collapsedProviders]));
+function allSessions() {
+  return hosts().flatMap((host) => hostSessions(host.id));
+}
+
+function toggleHostGroup(hostId) {
+  if (store.collapsedHosts.has(hostId)) store.collapsedHosts.delete(hostId);
+  else store.collapsedHosts.add(hostId);
+  localStorage.setItem("sa.collapsedHosts", JSON.stringify([...store.collapsedHosts]));
   renderSessions();
 }
 
 function renderSessions() {
   const list = els["sessions-list"];
-  if (store.sessionsLoading && !store.sessions.length) {
-    list.innerHTML = `<div class="sessions-empty">Loading sessions…</div>`;
+  const hostList = hosts();
+  if (!hostList.length) {
+    list.innerHTML = `<div class="sessions-empty">No hosts configured.</div>`;
     return;
   }
-  if (store.sessionsError) {
-    list.innerHTML = `<div class="sessions-empty">${escapeHtml(store.sessionsError)}</div>`;
-    return;
-  }
-  if (!store.sessions.length) {
-    list.innerHTML = `<div class="sessions-empty">No sessions yet on this host.<br>Start a new one to begin.</div>`;
-    return;
-  }
-  const activeId = store.chat && store.chat.host_id === store.activeHostId
-    ? store.chat.mini_session_id : null;
-  const groups = new Map();
-  for (const session of store.sessions) {
-    const key = sessionProviderKey(session);
-    if (!groups.has(key)) groups.set(key, []);
-    groups.get(key).push(session);
-  }
-  list.innerHTML = Array.from(groups.entries()).map(([key, sessions]) => {
-    const provider = key === "__manual__" ? null : providerById(key);
-    const name = provider ? provider.name : "Session settings";
-    const collapsed = store.collapsedProviders.has(key);
-    const items = sessions.map((session) => {
-      const active = activeId && session.id === activeId;
-      const title = session.title || "(new session)";
-      const turns = Number(session.turns || 0);
-      const meta = [formatRelative(session.updated_at), turns ? `${turns} turn${turns === 1 ? "" : "s"}` : ""].filter(Boolean).join(" · ");
-      return `<button class="session-item ${active ? "active" : ""}" data-session-id="${escapeHtml(session.id)}" title="${escapeHtml(title)}">
-        <div class="session-title">${escapeHtml(title)}</div>
-        <div class="session-sub"><span class="session-dot ${active ? "live" : ""}"></span><span>${escapeHtml(meta)}</span></div>
-      </button>`;
-    }).join("");
-    return `<div class="session-group ${collapsed ? "collapsed" : ""}">
-      <button type="button" class="session-group-head" data-toggle-provider="${escapeHtml(key)}" aria-expanded="${!collapsed}">
+  list.innerHTML = hostList.map((host) => {
+    const sessions = hostSessions(host.id);
+    const meta = store.hostSessionsMeta[host.id] || {};
+    const collapsed = store.collapsedHosts.has(host.id);
+    const activeId = store.chat && store.chat.host_id === host.id
+      ? store.chat.mini_session_id : null;
+    let body = "";
+    if (!collapsed) {
+      if (meta.error) {
+        body = `<div class="sessions-host-message error">${escapeHtml(meta.error)}</div>`;
+      } else if (meta.loading && !sessions.length) {
+        body = `<div class="sessions-host-message">Loading sessions…</div>`;
+      } else if (!sessions.length) {
+        body = `<div class="sessions-host-message">No sessions yet on this host.</div>`;
+      } else {
+        body = sessions.map((session) => {
+          const active = activeId && session.id === activeId;
+          const title = session.title || "(new session)";
+          const turns = Number(session.turns || 0);
+          const metaText = [formatRelative(session.updated_at), turns ? `${turns} turn${turns === 1 ? "" : "s"}` : ""].filter(Boolean).join(" · ");
+          return `<div class="session-row ${active ? "active" : ""}">
+            <button class="session-item ${active ? "active" : ""}" data-session-id="${escapeHtml(session.id)}" data-host-id="${escapeHtml(host.id)}" title="${escapeHtml(title)}">
+              <div class="session-title">${escapeHtml(title)}</div>
+              <div class="session-sub"><span class="session-dot ${active ? "live" : ""}"></span><span>${escapeHtml(metaText)}</span></div>
+            </button>
+            <button class="session-delete" type="button" data-delete-session="${escapeHtml(session.id)}" data-delete-host="${escapeHtml(host.id)}" title="Delete session" aria-label="Delete session">✕</button>
+          </div>`;
+        }).join("");
+      }
+    }
+    const hostDetail = host.kind === "ssh" ? (host.ssh_target || "SSH") : "Local";
+    return `<div class="session-group ${collapsed ? "collapsed" : ""}" data-host-group="${escapeHtml(host.id)}">
+      <button type="button" class="session-group-head" data-toggle-host="${escapeHtml(host.id)}" aria-expanded="${!collapsed}" title="${escapeHtml(host.name)} · ${escapeHtml(hostDetail)}">
         <span class="session-group-chevron" aria-hidden="true">${collapsed ? "▸" : "▾"}</span>
-        <span class="session-group-name">${escapeHtml(name)}</span>
+        <span class="session-group-name">${escapeHtml(host.name)}</span>
         <span class="session-group-count">${sessions.length}</span>
       </button>
-      ${collapsed ? "" : `<div class="session-group-items">${items}</div>`}
+      ${collapsed ? "" : `<div class="session-group-items">${body}</div>`}
     </div>`;
   }).join("");
 }
 
 async function loadSessions() {
-  const host = activeHost();
-  if (!host) return;
-  const hostId = host.id;
-  store.sessionsLoading = true;
-  store.sessionsError = "";
-  renderSessions();
-  try {
-    const data = await api.sessions(hostId);
-    if (store.activeHostId !== hostId) return;
-    store.sessions = data.sessions || [];
-  } catch (err) {
-    if (store.activeHostId !== hostId) return;
-    store.sessions = [];
-    store.sessionsError = err.status === 0 ? "Host unreachable" : err.message;
-  } finally {
-    if (store.activeHostId === hostId) {
-      store.sessionsLoading = false;
-      renderSessions();
-    }
+  const hostList = hosts();
+  const requestId = ++store.sessionsRequestId;
+  if (!hostList.length) {
+    store.sessionsByHost = {};
+    store.hostSessionsMeta = {};
+    renderSessions();
+    return;
   }
+  for (const host of hostList) {
+    if (!Array.isArray(store.sessionsByHost[host.id])) {
+      store.sessionsByHost[host.id] = [];
+    }
+    store.hostSessionsMeta[host.id] = { loading: true, error: "" };
+  }
+  renderSessions();
+  await Promise.all(hostList.map(async (host) => {
+    const hostId = host.id;
+    const previous = hostSessions(hostId);
+    try {
+      const data = await api.sessions(hostId);
+      if (requestId !== store.sessionsRequestId) return;
+      store.sessionsByHost[hostId] = (data.sessions || []).map((session) => ({ ...session, host_id: hostId }));
+      store.hostSessionsMeta[hostId] = { loading: false, error: "" };
+    } catch (err) {
+      if (requestId !== store.sessionsRequestId) return;
+      store.sessionsByHost[hostId] = previous;
+      store.hostSessionsMeta[hostId] = {
+        loading: false,
+        error: err.status === 0 ? "Host unreachable" : err.message,
+      };
+    }
+  }));
+  if (requestId !== store.sessionsRequestId) return;
+  const hostIds = new Set(hostList.map((host) => host.id));
+  for (const key of Object.keys(store.sessionsByHost)) {
+    if (!hostIds.has(key)) delete store.sessionsByHost[key];
+  }
+  for (const key of Object.keys(store.hostSessionsMeta)) {
+    if (!hostIds.has(key)) delete store.hostSessionsMeta[key];
+  }
+  renderSessions();
+  if (store.showHome) renderHome();
 }
 
 async function selectHost(hostId, { persist = true } = {}) {
@@ -2391,7 +2419,7 @@ function renderHome() {
   const hostDesc = hosts().length
     ? `${hosts().length} configured · local and SSH`
     : "Add local or remote SSH hosts";
-  const activeHostName = activeHost() ? activeHost().name : "host";
+  const sessionsTotal = allSessions().length;
   const sessionCard = chat ? `
     <div class="home-session-name">${escapeHtml(chat.title || "New session")}</div>
     <div class="home-session-meta">${escapeHtml(host ? host.name : chat.host_id)} · ${escapeHtml(provider ? provider.name : "session settings")}${state.model ? " · " + escapeHtml(state.model) : ""}</div>
@@ -2450,7 +2478,7 @@ function renderHome() {
         <div class="home-stats">
           <span><strong>${hosts().length}</strong> host${hosts().length === 1 ? "" : "s"}</span>
           <span><strong>${providers().length}</strong> provider${providers().length === 1 ? "" : "s"}</span>
-          <span><strong>${store.sessions.length}</strong> session${store.sessions.length === 1 ? "" : "s"} on ${escapeHtml(activeHostName)}</span>
+          <span><strong>${sessionsTotal}</strong> session${sessionsTotal === 1 ? "" : "s"} across ${hosts().length} host${hosts().length === 1 ? "" : "s"}</span>
         </div>
       </div>
     </div>
@@ -2884,14 +2912,20 @@ async function submitComposer() {
   }
 }
 
-async function resumeSession(session) {
+async function resumeSession(session, hostId) {
   if (!session) return;
-  const host = activeHost();
+  const resolvedHostId = hostId || session.host_id;
+  const host = hostById(resolvedHostId) || activeHost();
   if (!host) return;
   if (store.chat && store.chat.host_id === host.id && store.chat.mini_session_id === session.id) {
     store.showHome = false;
     renderAll();
     return;
+  }
+  if (store.activeHostId !== host.id) {
+    store.activeHostId = host.id;
+    localStorage.setItem("sa.host", host.id);
+    renderHostSelect();
   }
   const workdir = session.allowed_dir || host.workdir || (host.kind === "ssh" ? "~" : "");
   toast("Opening session…");
@@ -2907,6 +2941,44 @@ async function resumeSession(session) {
   } catch (err) {
     toast(err.message, "error");
   }
+}
+
+function confirmDeleteSession(session, hostId) {
+  if (!session) return;
+  const host = hostById(hostId);
+  const title = session.title || "(new session)";
+  openModal(`${modalHead("Delete session", "Permanently remove this saved session from its host.")}
+    <div class="modal-section">
+      <div class="delete-session-title">${escapeHtml(title)}</div>
+      <div class="help">Host: ${escapeHtml(host ? host.name : hostId)} · Session: <code>${escapeHtml(session.id)}</code></div>
+    </div>
+    <div id="delete-session-error" class="form-error hidden"></div>
+    <div class="modal-actions">
+      <button class="ghost-btn" data-modal-close>Cancel</button>
+      <button class="danger-btn" id="delete-session-confirm">Delete session</button>
+    </div>`);
+  $("#delete-session-confirm").addEventListener("click", async () => {
+    const btn = $("#delete-session-confirm");
+    const errBox = $("#delete-session-error");
+    btn.disabled = true;
+    btn.textContent = "Deleting…";
+    try {
+      await api.deleteSession(hostId, session.id);
+      if (store.chat && store.chat.host_id === hostId && store.chat.mini_session_id === session.id) {
+        closeModal();
+        detachChat();
+      } else {
+        closeModal();
+      }
+      toast("Session deleted", "ok");
+      loadSessions();
+    } catch (err) {
+      errBox.textContent = err.message;
+      errBox.classList.remove("hidden");
+      btn.disabled = false;
+      btn.textContent = "Delete session";
+    }
+  });
 }
 
 async function startEmptyNewChat() {
@@ -2997,15 +3069,23 @@ function bindEvents() {
     els["sidebar-scrim"].classList.add("hidden");
   });
   els["sessions-list"].addEventListener("click", (e) => {
-    const toggle = e.target.closest("[data-toggle-provider]");
+    const deleteBtn = e.target.closest("[data-delete-session]");
+    if (deleteBtn) {
+      const hostId = deleteBtn.dataset.deleteHost;
+      const session = hostSessions(hostId).find((s) => s.id === deleteBtn.dataset.deleteSession);
+      if (session) confirmDeleteSession(session, hostId);
+      return;
+    }
+    const toggle = e.target.closest("[data-toggle-host]");
     if (toggle) {
-      toggleProviderGroup(toggle.dataset.toggleProvider);
+      toggleHostGroup(toggle.dataset.toggleHost);
       return;
     }
     const item = e.target.closest("[data-session-id]");
     if (!item) return;
-    const session = store.sessions.find((s) => s.id === item.dataset.sessionId);
-    resumeSession(session);
+    const hostId = item.dataset.hostId;
+    const session = hostSessions(hostId).find((s) => s.id === item.dataset.sessionId);
+    resumeSession(session, hostId);
   });
   els["transcript"].addEventListener("click", (e) => {
     const suggest = e.target.closest("[data-suggest]");

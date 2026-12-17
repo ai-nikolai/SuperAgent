@@ -14,7 +14,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from superagent import config as config_mod
 from superagent import hosts as hosts_mod
-from superagent.manager import Manager
+from superagent.manager import Manager, NotFoundError
 from superagent.server import start_server
 from superagent.updater import Updater, UpdaterError
 from superagent import shell as shell_mod
@@ -503,6 +503,48 @@ class ChatFlowTest(SuperAgentBase):
         finally:
             chat.unsubscribe(inbox)
             manager.close_chat(snapshot["id"])
+
+    def test_delete_session_removes_files_and_closes_active_chat(self):
+        self.llm = MockLLM([{"text": "hello"}])
+        manager = self.local_manager()
+        snapshot = manager.open_chat({
+            "host_id": "local", "workdir": self.tmp,
+            "options": self.chat_options(),
+        })
+        chat = manager.get_chat(snapshot["id"])
+        inbox, _ = chat.subscribe()
+        try:
+            chat.send_prompt("hi")
+            deadline = time.time() + 12
+            got = False
+            while time.time() < deadline and not got:
+                try:
+                    event = inbox.get(timeout=0.2)
+                except Exception:
+                    continue
+                if (event.get("type") == "assistant.message"
+                        and event.get("content") == "hello"):
+                    got = True
+            self.assertTrue(got)
+            session_id = chat.mini_session_id
+            session_dir = chat.state.get("session_dir")
+            self.assertTrue(session_id)
+            self.assertTrue(os.path.isdir(session_dir))
+            listed = manager.list_sessions("local", workdir=self.tmp)
+            self.assertTrue(any(row["id"] == session_id for row in listed))
+            result = manager.delete_session("local", session_id)
+            self.assertEqual(result["id"], session_id)
+            self.assertFalse(os.path.exists(session_dir))
+            with self.assertRaises(NotFoundError):
+                manager.get_chat(snapshot["id"])
+            listed = manager.list_sessions("local", workdir=self.tmp)
+            self.assertFalse(any(row["id"] == session_id for row in listed))
+            with self.assertRaises(hosts_mod.HostError):
+                manager.delete_session("local", session_id)
+        finally:
+            chat.unsubscribe(inbox)
+            if snapshot["id"] in manager.chats:
+                manager.close_chat(snapshot["id"])
 
     def test_permission_allow_and_deny(self):
         target = os.path.join(self.tmp, "hello.txt")

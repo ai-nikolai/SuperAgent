@@ -1027,6 +1027,36 @@ class Manager:
                 config_mod.save_config(self.config)
         return sessions
 
+    def delete_session(self, host_id, session_id, workdir=None):
+        session_id = str(session_id or "").strip()
+        if not session_id:
+            raise ChatError("session id is required")
+        host = self.get_host(host_id)
+        with self._lock:
+            matching = [
+                chat for chat in self.chats.values()
+                if chat.host_id == host_id
+                and chat.mini_session_id == session_id
+            ]
+        closed = []
+        for chat in matching:
+            with self._lock:
+                self.chats.pop(chat.id, None)
+            try:
+                chat.close()
+            except Exception:
+                pass
+            closed.append(chat.id)
+        result = hosts_mod.delete_host_session(
+            host, self.config, session_id, workdir=workdir)
+        with self._lock:
+            mapping = self.config.get("session_providers")
+            if isinstance(mapping, dict):
+                key = f"{host_id}:{session_id}"
+                if mapping.pop(key, None) is not None:
+                    config_mod.save_config(self.config)
+        return {"ok": True, "id": session_id, "closed_chats": closed}
+
     def remember_workdir(self, workdir):
         if not str(workdir or "").strip():
             return
