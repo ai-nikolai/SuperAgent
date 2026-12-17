@@ -249,6 +249,7 @@ const store = {
   stickBottom: true,
   openTools: new Set(),
   pendingDraft: null,
+  pendingCommand: null,
   refreshTimer: null,
   modal: null,
   modalState: null,
@@ -2091,6 +2092,7 @@ function detachChat() {
   store.sseConnected = false;
   store.sseDown = false;
   store.openTools = new Set();
+  store.pendingCommand = null;
   localStorage.removeItem("sa.chat");
   updateRefreshTimer();
   renderAll();
@@ -2100,6 +2102,7 @@ function applySnapshot(snapshot) {
   store.chatId = snapshot.id;
   store.chat = snapshot;
   store.openTools = new Set();
+  store.pendingCommand = null;
   localStorage.setItem("sa.chat", snapshot.id);
   store.stickBottom = true;
   if (snapshot.host_id && snapshot.host_id !== store.activeHostId) {
@@ -2226,6 +2229,7 @@ function handleProtocolEvent(event) {
     return;
   }
   if (type === "turn.start") {
+    store.pendingCommand = null;
     chat.busy = true; chat.status = null;
     chat.streaming = { active: false, content: "", reasoning: "" };
     renderComposer();
@@ -2303,6 +2307,22 @@ function handleProtocolEvent(event) {
   if (type === "note") {
     const level = event.level || "info";
     const message = String(event.message || "");
+    // Slash-command output arrives as info notes; collect it into a visible card.
+    if (store.pendingCommand && level === "info") {
+      let entry = chat.transcript.find((e) => e.id === store.pendingCommand.entryId);
+      if (!entry) {
+        entry = {
+          id: localEntryId(), type: "panel", panel: "command",
+          title: store.pendingCommand.command, lines: [],
+          created_at: Date.now() / 1000,
+        };
+        chat.transcript.push(entry);
+        store.pendingCommand.entryId = entry.id;
+      }
+      for (const line of message.split("\n")) entry.lines.push(line);
+      renderTranscript();
+      return;
+    }
     if (!(level === "info" && isNoisyInfo(message))) {
       chat.logs = (chat.logs || []).concat([{ level, message }]).slice(-300);
       if (store.drawerOpen) renderDrawer();
@@ -2326,6 +2346,7 @@ function handleProtocolEvent(event) {
   if (type === "state") {
     chat.state = event.state || chat.state;
     if (event.state && event.state.busy !== undefined && !chat.busy) chat.busy = !!event.state.busy;
+    store.pendingCommand = null;
     renderHeader(); renderDrawer(); renderComposer();
     return;
   }
@@ -2383,6 +2404,19 @@ function handleProtocolEvent(event) {
     renderTranscript();
     return;
   }
+  if (type === "tool.detail") {
+    const result = event.result == null ? "" : String(event.result);
+    const ok = !result.startsWith(("Error", "User denied", "Command refused", "Refused"));
+    chat.transcript.push({
+      id: localEntryId(), type: "tool", call_id: localEntryId(),
+      name: event.name || "tool", params: event.params || {},
+      status: result ? (ok ? "ok" : "error") : "done",
+      result, created_at: Date.now() / 1000,
+    });
+    store.pendingCommand = null;
+    renderTranscript();
+    return;
+  }
   if (type === "shutdown") {
     return;
   }
@@ -2402,10 +2436,25 @@ async function sendPromptText(text) {
   const chat = store.chat;
   if (!chat) return false;
   if (!chat.connected) { toast("Not connected to mini-code", "error"); return false; }
+  const trimmedSlash = String(text || "").trim();
+  const isSlash = trimmedSlash.startsWith("/");
+  if (isSlash) {
+    chat.transcript.push({
+      id: localEntryId(), type: "message", role: "user",
+      content: trimmedSlash, created_at: Date.now() / 1000,
+    });
+    store.pendingCommand = { command: trimmedSlash, entryId: null };
+    if (!chat.title || chat.title === "New session") {
+      chat.title = collapse(trimmedSlash, 70);
+      renderHeader();
+    }
+    renderTranscript();
+  }
   try {
     await api.prompt(chat.id, text);
     return true;
   } catch (err) {
+    if (isSlash) store.pendingCommand = null;
     toast(err.message, "error");
     return false;
   }
