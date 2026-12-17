@@ -524,9 +524,23 @@ function autoGrowInput() {
 // transcript
 // ---------------------------------------------------------------------------
 
+const CRESCENT_SVG = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" fill="currentColor"/></svg>`;
+
+const NOISY_INFO_PREFIXES = [
+  "Saved usage to:",
+  "LLM seems to have to an end of the task.",
+  "Continuing with LLM calls until no more tool calls.",
+  "Saved session to ",
+  "LLM is trying to call ",
+];
+
+function isNoisyInfo(message) {
+  return NOISY_INFO_PREFIXES.some((prefix) => String(message || "").startsWith(prefix));
+}
+
 function emptyLandingHtml() {
   return `<div class="empty-state">
-    <div class="empty-mark">◈</div>
+    <div class="empty-mark">${CRESCENT_SVG}</div>
     <h1>SuperAgent</h1>
     <p>A quiet, fast desktop shell for mini-code. Start a session in a project folder and talk to your local or remote agent.</p>
     <div class="empty-actions"><button class="primary-btn" data-action="new-chat">New session</button></div>
@@ -543,7 +557,7 @@ function chatEmptyHtml(chat) {
   ];
   const hostLine = host ? hostLabel(chat.host_id) : chat.host_id;
   return `<div class="empty-state">
-    <div class="empty-mark">◈</div>
+    <div class="empty-mark">${CRESCENT_SVG}</div>
     <h1>Ready when you are</h1>
     <p>Session started on <strong>${escapeHtml(hostLine)}</strong> in <code>${escapeHtml(chat.workdir || state.allowed_dir || "")}</code>.</p>
     <div class="empty-actions" style="flex-wrap:wrap;justify-content:center">
@@ -884,7 +898,9 @@ function renderDrawerOverview(chat, state) {
       <div class="usage-row"><span class="label">Compaction limit</span><span>${formatNumber(ctx.limit)} tokens</span></div>
       <div class="usage-row"><span class="label">Compaction strategy</span><span>${escapeHtml(state.compaction_strategy || "—")}</span></div>`;
   }
-  const logs = (chat.logs || []).slice(-8).reverse();
+  const logs = (chat.logs || [])
+    .filter((log) => !(log.level === "info" && isNoisyInfo(log.message)))
+    .slice(-8).reverse();
   const logsHtml = logs.length
     ? `<div class="dcard"><div class="dcard-title">Recent activity</div>${logs.map((log) =>
         `<div class="task-meta" style="color:${log.level === "error" ? "var(--danger)" : (log.level === "warn" ? "var(--warn)" : "var(--muted)")}">${escapeHtml(collapse(log.message, 160))}</div>`).join("")}</div>`
@@ -1718,7 +1734,10 @@ function handleProtocolEvent(event) {
   if (type === "note") {
     const level = event.level || "info";
     const message = String(event.message || "");
-    chat.logs = (chat.logs || []).concat([{ level, message }]).slice(-300);
+    if (!(level === "info" && isNoisyInfo(message))) {
+      chat.logs = (chat.logs || []).concat([{ level, message }]).slice(-300);
+      if (store.drawerOpen) renderDrawer();
+    }
     if (maybeNotice(chat, level, message)) renderTranscript();
     return;
   }

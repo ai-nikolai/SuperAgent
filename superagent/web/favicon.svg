@@ -1,5 +1,15 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <rect width="64" height="64" rx="14" fill="#0f766e"/>
-  <path d="M32 10 L50 32 L32 54 L14 32 Z" fill="none" stroke="#ecfdf5" stroke-width="4" stroke-linejoin="round"/>
-  <circle cx="32" cy="32" r="5" fill="#ecfdf5"/>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#3b1511"/>
+      <stop offset="1" stop-color="#1a0c0a"/>
+    </linearGradient>
+    <linearGradient id="moon" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#ffd29a"/>
+      <stop offset="1" stop-color="#e8704f"/>
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="14" fill="url(#bg)"/>
+  <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" transform="translate(3.2 3.2) scale(2.4)" fill="url(#moon)"/>
+  <circle cx="47" cy="19" r="2" fill="#ffe3bd" opacity=".9"/>
 </svg>

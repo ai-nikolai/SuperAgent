@@ -1,8 +1,30 @@
-# SuperAgent
+<p align="center">
+  <img src="https://raw.githubusercontent.com/ai-nikolai/SuperAgent/main/superagent/web/favicon.svg" width="84" alt="SuperAgent crescent logo">
+</p>
+
+<h1 align="center">SuperAgent</h1>
+
+<p align="center">
+  <a href="https://github.com/ai-nikolai/SuperAgent/actions/workflows/ci.yml"><img src="https://github.com/ai-nikolai/SuperAgent/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI status"></a>
+  <a href="https://pypi.org/project/superagent-desktop/"><img src="https://img.shields.io/pypi/v/superagent-desktop?label=pypi&color=d95d4c" alt="PyPI version"></a>
+  <a href="https://pypi.org/project/superagent-desktop/"><img src="https://img.shields.io/pypi/pyversions/superagent-desktop" alt="Python versions"></a>
+  <a href="https://github.com/ai-nikolai/SuperAgent/stargazers"><img src="https://img.shields.io/github/stars/ai-nikolai/SuperAgent?style=flat&logo=github" alt="GitHub stars"></a>
+  <a href="https://github.com/ai-nikolai/SuperAgent/blob/main/LICENSE"><img src="https://img.shields.io/github/license/ai-nikolai/SuperAgent?color=d95d4c" alt="License"></a>
+</p>
 
 A minimal, local-first desktop app for [mini-code](../mini-code-cli). SuperAgent
 wraps mini-code's headless NDJSON protocol (`mini-code --protocol`) in a quiet,
 fast web UI served from your own machine and shown in a native window.
+
+## Screenshots
+
+| Chat — solar night theme | Chat — light theme |
+| --- | --- |
+| ![Chat in the solar night theme](docs/screenshots/chat-dark.jpg) | ![Chat in the light theme](docs/screenshots/chat-light.jpg) |
+
+| Context drawer | New session |
+| --- | --- |
+| ![Context drawer showing session info, tokens and context window](docs/screenshots/context-drawer-dark.jpg) | ![New session options dialog](docs/screenshots/new-session-dark.jpg) |
 
 - **Zero required Python dependencies** — stdlib HTTP/SSE server + vanilla
   HTML/CSS/JS UI, with a bundled compatible mini-code runtime fallback so
@@ -40,7 +62,8 @@ fast web UI served from your own machine and shown in a native window.
 ## Install from PyPI
 
 The PyPI distribution is named **`superagent-desktop`** (the `superagent`
-name on PyPI was already taken); it installs the `superagent` command:
+name on PyPI has a pending PEP 541 release request); it installs the
+`superagent` command:
 
 ```bash
 pipx install superagent-desktop
@@ -83,6 +106,35 @@ symlink it into `~/.local/bin`:
 ln -s ~/Library/Python/3.12/bin/superagent ~/.local/bin/superagent
 superagent --version
 ```
+
+## Single-file app build
+
+Build a self-contained executable (bundles Python, the web UI, the vendored
+mini-code runtime, and — on macOS — the prebuilt WKWebView window shell):
+
+```bash
+python -m pip install -e ".[build]"
+python scripts/build_app.py
+./dist/superagent --version
+```
+
+The result is a single file: **`dist/superagent`** (`dist/superagent.exe` on
+Windows). The build script smoke-tests both `--version` and the bundled
+mini-code worker (`superagent --mini-code-worker ...`). On Linux/Windows the
+app uses `pywebview`, a standalone Chromium `--app` window, or the browser if
+available.
+
+### CI
+
+GitHub Actions ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs
+on every push, pull request and manual dispatch:
+
+- **test** — the full suite on Python 3.10, 3.12 and 3.13, plus installing
+  the package and checking the `superagent` command;
+- **package** — builds the sdist + wheel and runs `twine check`;
+- **build-app** — builds the single-file executable on Linux, macOS and
+  Windows with PyInstaller and uploads each artifact (`superagent-linux`,
+  `superagent-macos`, `superagent-windows`).
 
 ## Using it
 
@@ -168,7 +220,11 @@ superagent/
   server.py      ThreadingHTTPServer + SSE, token auth, static web UI
   shell.py       native window launchers (macOS WKWebView Swift shell,
                  pywebview, Chromium --app, browser fallback)
+  _vendor/       vendored mini-code runtime fallback (+ README)
   web/           index.html, styles.css, app.js (vanilla ES module)
+scripts/
+  build_app.py   PyInstaller single-file app build + smoke tests
+  app_entry.py   frozen-app launcher
 ```
 
 - The HTTP server binds `127.0.0.1` and requires a random per-launch token
@@ -197,9 +253,10 @@ python3.12 -m unittest discover -s tests -v
 
 The test suite covers the HTTP API/SSE/auth, streaming chat flow, permissions,
 cancel + auto-reconnect, external tool providers (via mini-code's tests),
-zipapp building, and a simulated SSH host (a fake `ssh` binary executing the
-remote command) including remote installation, probing and sessions. It uses
-the sibling `mini-code-cli` checkout; tests skip or fail early if it is absent.
+zipapp building, the bundled mini-code runtime, and a simulated SSH host (a
+fake `ssh` binary executing the remote command) including remote installation,
+probing, sessions and reconnect. It runs against the bundled runtime when no
+sibling `mini-code-cli` checkout is present.
 
 ## License
 

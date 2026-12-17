@@ -1,6 +1,6 @@
 [project]
 name = "superagent-desktop"
-version = "0.1.1"
+version = "0.1.2"
 description = "SuperAgent - a minimal local desktop app for mini-code (local and SSH hosts, bundled runtime fallback)"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -29,6 +29,8 @@ Repository = "https://github.com/ai-nikolai/SuperAgent"
 # Optional native window backend; macOS uses a built-in WKWebView shell with
 # zero dependencies, and Chromium --app works as a fallback elsewhere.
 native = ["pywebview>=5"]
+# Needed only to build the standalone single-file executable.
+build = ["pyinstaller>=6"]
 
 [project.scripts]
 superagent = "superagent.__main__:main"

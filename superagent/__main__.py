@@ -36,8 +36,25 @@ def parse_args(argv=None):
     return parser.parse_args(argv)
 
 
+def _run_mini_code_worker(argv):
+    """Entry point for the frozen executable acting as its own Python host.
+
+    A PyInstaller single-file build cannot run ``sys.executable -m
+    mini_code_cli`` because ``sys.executable`` is the frozen SuperAgent binary
+    itself.  Local sessions therefore spawn ``<superagent> --mini-code-worker
+    ...``, which delegates to the bundled mini-code runtime in-process.
+    """
+    from ._vendor.mini_code_cli import agent_loop
+    sys.argv = ["mini-code"] + list(argv)
+    result = agent_loop.main()
+    return int(result) if isinstance(result, int) else 0
+
+
 def main(argv=None):
-    args = parse_args(argv)
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    if raw_argv and raw_argv[0] == "--mini-code-worker":
+        return _run_mini_code_worker(raw_argv[1:])
+    args = parse_args(raw_argv)
     if args.version:
         print(f"SuperAgent {__version__}")
         return 0

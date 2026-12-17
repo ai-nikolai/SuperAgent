@@ -152,10 +152,17 @@ def pick_local_python(host=None):
 
 def bundled_mini_code_source():
     """Return the bundled mini-code checkout shipped inside SuperAgent."""
-    candidate = os.path.join(
-        os.path.dirname(os.path.abspath(__file__)), "_vendor")
-    if os.path.isdir(os.path.join(candidate, "mini_code_cli")):
-        return candidate
+    roots = [os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                          "_vendor")]
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        roots.extend([
+            os.path.join(meipass, "superagent", "_vendor"),
+            os.path.join(meipass, "_vendor"),
+        ])
+    for candidate in roots:
+        if os.path.isdir(os.path.join(candidate, "mini_code_cli")):
+            return candidate
     return None
 
 
@@ -193,6 +200,10 @@ def resolve_local_invocation(host, config=None):
     command = str(host.get("mini_code_command") or "").strip()
     if command:
         return shlex.split(command), env
+    if getattr(sys, "frozen", False):
+        # PyInstaller single-file build: the executable hosts the bundled
+        # mini-code runtime through its hidden worker mode.
+        return [sys.executable, "--mini-code-worker"], env
     source = resolve_local_source(host, config)
     if source:
         env["PYTHONPATH"] = source + (

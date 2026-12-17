@@ -146,7 +146,35 @@ def _swiftc():
     return None
 
 
+def _bundled_shell_binary():
+    """Return a prebuilt WKWebView shell shipped inside the app bundle."""
+    if sys.platform != "darwin":
+        return None
+    roots = [os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                          "_vendor", "bin")]
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        roots.extend([
+            os.path.join(meipass, "superagent", "_vendor", "bin"),
+            os.path.join(meipass, "_vendor", "bin"),
+        ])
+    for root in roots:
+        candidate = os.path.join(root, "SuperAgentShell")
+        if os.path.isfile(candidate):
+            if not os.access(candidate, os.X_OK):
+                try:
+                    os.chmod(candidate, 0o755)
+                except OSError:
+                    continue
+            if os.access(candidate, os.X_OK):
+                return candidate
+    return None
+
+
 def _macos_webkit_binary():
+    bundled = _bundled_shell_binary()
+    if bundled:
+        return bundled
     swiftc = _swiftc()
     if not swiftc:
         return None

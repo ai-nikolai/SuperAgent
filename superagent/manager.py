@@ -53,6 +53,7 @@ _NOISY_INFO_PREFIXES = (
     "LLM seems to have to an end of the task.",
     "Continuing with LLM calls until no more tool calls.",
     "Saved session to ",
+    "LLM is trying to call ",
 )
 
 
