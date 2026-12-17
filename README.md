@@ -49,10 +49,22 @@ superagent --version
 ```
 
 `python -m superagent` works without installing the package. To install the
-`superagent` command:
+`superagent` command itself:
 
 ```bash
-pip install -e .
+pipx install .                # isolated app install (recommended)
+# or
+pip install --user .
+```
+
+On Homebrew Python (PEP 668), use `--break-system-packages` with `--user`:
+`python3.12 -m pip install --user --break-system-packages .`. If pip places
+the script in `~/Library/Python/3.12/bin` on macOS (not on `PATH` by default),
+symlink it into `~/.local/bin`:
+
+```bash
+ln -s ~/Library/Python/3.12/bin/superagent ~/.local/bin/superagent
+superagent --version
 ```
 
 ## Using it
