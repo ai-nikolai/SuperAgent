@@ -1135,6 +1135,7 @@ function openNewChatModal(prefill = {}) {
     ...lastOptions,
     ...(prefill.options || {}),
   };
+  delete options.extra_args;
   const providerList = providers();
   const defaultProviderId = providerById(store.state.default_provider)
     ? store.state.default_provider : "";
@@ -1205,7 +1206,6 @@ function openNewChatModal(prefill = {}) {
         <div><label class="field-label" for="nc-url">Server URL</label><input id="nc-url" class="input" value="${escapeHtml(initialUrl)}" placeholder="use session settings"></div>
       </div>
       <div style="margin-top:9px"><label class="field-label" for="nc-apikey">API key</label><input id="nc-apikey" class="input" type="password" value="${escapeHtml(initialApiKey)}" placeholder="${initialProvider && initialProvider.has_api_key ? "saved in provider — leave blank to use" : "leave blank to use stored key"}" autocomplete="off"></div>
-      <div style="margin-top:9px"><label class="field-label" for="nc-extra">Extra CLI args</label><input id="nc-extra" class="input mono" value="${escapeHtml(options.extra_args || "")}" placeholder="e.g. --compaction-strategy predict-files"></div>
     </details>
     <div id="nc-error" class="form-error hidden"></div>
     <div class="modal-actions">
@@ -1290,7 +1290,6 @@ function openNewChatModal(prefill = {}) {
       ["model", $("#nc-model").value.trim()],
       ["url", $("#nc-url").value.trim()],
       ["api_key", $("#nc-apikey").value.trim()],
-      ["extra_args", $("#nc-extra").value.trim()],
     ];
     for (const [key, value] of extraFields) if (value) opts[key] = value;
     const savedOpts = { ...opts };
@@ -2003,7 +2002,8 @@ function renderHostsModal() {
     </div>
     <div class="modal-section">
       <div class="row2">
-        <div><label class="field-label" for="hf-extra">Extra CLI args</label><input id="hf-extra" class="input mono" value="${escapeHtml(draft.extra_args)}" placeholder="--compaction-strategy predict-messages"></div>
+        <div><label class="field-label" for="hf-extra">Extra mini-code CLI args (advanced)</label><input id="hf-extra" class="input mono" value="${escapeHtml(draft.extra_args)}" placeholder="e.g. --cache-dir /scratch/mini"></div>
+        <div class="help" style="grid-column:1/-1">Applied to every launch on this host. Most mini-code options live in Session settings instead.</div>
         ${draft.kind === "ssh" ? `<div><label class="field-label" for="hf-zipapp">Remote zipapp path</label><input id="hf-zipapp" class="input mono" value="${escapeHtml(draft.remote_zipapp)}" placeholder=".local/share/superagent/mini_code.pyz"></div>` : ""}
       </div>
     </div>

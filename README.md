@@ -278,10 +278,10 @@ docs/screenshots/ real UI screenshots used in this README
 - Model output is streamed (OpenAI SSE streaming via mini-code's protocol
   `assistant.delta` / `reasoning.delta` events) with a non-stream fallback for
   servers that ignore `stream: true`.
-- Extra tools can be added to mini-code via `--tools-dir` (or host extra CLI
-  args): `--tools-dir /path/to/tools` in a host's **Extra CLI args**. External
-  tools use the same schema, permission, timeout and transcript pipeline as
-  built-ins. MCP support is intentionally deferred.
+- Extra tools can be added to mini-code via `--tools-dir` in a host's
+  **Hosts → Extra mini-code CLI args (advanced)** setting. External tools use
+  the same schema, permission, timeout and transcript pipeline as built-ins.
+  MCP support is intentionally deferred.
 
 ## Tests
 
