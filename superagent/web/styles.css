@@ -192,6 +192,7 @@ button { cursor: pointer; }
   display: block; position: relative;
   transition: background 100ms ease;
 }
+.session-row.has-export .session-item { padding-right: 50px; }
 .session-item:hover { background: rgba(127, 127, 127, 0.09); }
 .session-item.active { background: var(--accent-soft); }
 .session-item.active::before {
@@ -209,6 +210,17 @@ button { cursor: pointer; }
   opacity: 1;
 }
 .session-delete:hover { color: var(--danger); background: var(--danger-soft); }
+.session-export {
+  position: absolute; right: 27px; top: 50%; transform: translateY(-50%);
+  width: 22px; height: 22px; border: 0; border-radius: 6px;
+  background: transparent; color: var(--faint); font-size: 12px; line-height: 1;
+  display: inline-flex; align-items: center; justify-content: center;
+  opacity: 0.5; transition: opacity 100ms ease, background 100ms ease, color 100ms ease;
+}
+.session-row:hover .session-export, .session-row.active .session-export, .session-export:focus {
+  opacity: 1;
+}
+.session-export:hover { color: var(--accent); background: var(--accent-soft); }
 .sessions-host-message { color: var(--faint); font-size: 11.5px; padding: 4px 9px 8px; line-height: 1.45; }
 .sessions-host-message.error { color: var(--danger); }
 .delete-session-title { font-size: 14px; font-weight: 620; margin-bottom: 3px; overflow-wrap: anywhere; }

@@ -1057,6 +1057,41 @@ class Manager:
                     config_mod.save_config(self.config)
         return {"ok": True, "id": session_id, "closed_chats": closed}
 
+    def export_session_to_local(self, host_id, session_id, workdir=""):
+        host = self.get_host(host_id)
+        if host.get("kind") != "ssh":
+            raise ChatError("only remote SSH sessions can be exported to Local")
+        local_workdir = str(workdir or "").strip() or "~"
+        resolved_workdir = os.path.abspath(os.path.expanduser(local_workdir))
+        if not os.path.isdir(resolved_workdir):
+            raise ChatError(
+                f"local working directory does not exist: {resolved_workdir}")
+        with self._lock:
+            local_chats = [
+                chat for chat in self.chats.values()
+                if chat.host_id == "local"
+                and chat.mini_session_id == session_id
+            ]
+        for chat in local_chats:
+            with self._lock:
+                self.chats.pop(chat.id, None)
+            try:
+                chat.close()
+            except Exception:
+                pass
+        result = hosts_mod.export_host_session(
+            host, self.config, session_id, resolved_workdir)
+        # Remember the exported session's provider for grouping on Local.
+        with self._lock:
+            providers = list(self.config.get("providers", []))
+            provider_id = self._provider_for_session(result, providers)
+            if provider_id:
+                mapping = self.config.setdefault("session_providers", {})
+                mapping[f"local:{session_id}"] = provider_id
+                config_mod.save_config(self.config)
+            result["provider_id"] = provider_id
+        return result
+
     def remember_workdir(self, workdir):
         if not str(workdir or "").strip():
             return

@@ -187,6 +187,9 @@ const api = {
   installHost: (id) => api.request(`/api/hosts/${encodeURIComponent(id)}/install`, { method: "POST", body: {} }),
   sessions: (hostId) => api.request(`/api/hosts/${encodeURIComponent(hostId)}/sessions`),
   deleteSession: (hostId, sessionId) => api.request(`/api/hosts/${encodeURIComponent(hostId)}/sessions/${encodeURIComponent(sessionId)}`, { method: "DELETE" }),
+  exportSession: (hostId, sessionId, workdir) => api.request(`/api/hosts/${encodeURIComponent(hostId)}/sessions/${encodeURIComponent(sessionId)}/export`, {
+    method: "POST", body: { workdir },
+  }),
   providers: () => api.request("/api/providers"),
   upsertProvider: (payload) => api.request("/api/providers", { method: "POST", body: payload }),
   deleteProvider: (id) => api.request(`/api/providers/${encodeURIComponent(id)}`, { method: "DELETE" }),
@@ -412,11 +415,13 @@ function renderSessions() {
           const title = session.title || "(new session)";
           const turns = Number(session.turns || 0);
           const metaText = [formatRelative(session.updated_at), turns ? `${turns} turn${turns === 1 ? "" : "s"}` : ""].filter(Boolean).join(" · ");
-          return `<div class="session-row ${active ? "active" : ""}">
+          const canExport = host.kind === "ssh";
+          return `<div class="session-row ${active ? "active" : ""} ${canExport ? "has-export" : ""}">
             <button class="session-item ${active ? "active" : ""}" data-session-id="${escapeHtml(session.id)}" data-host-id="${escapeHtml(host.id)}" title="${escapeHtml(title)}">
               <div class="session-title">${escapeHtml(title)}</div>
               <div class="session-sub"><span class="session-dot ${active ? "live" : ""}"></span><span>${escapeHtml(metaText)}</span></div>
             </button>
+            ${canExport ? `<button class="session-export" type="button" data-export-session="${escapeHtml(session.id)}" data-export-host="${escapeHtml(host.id)}" title="Export session to Local" aria-label="Export session to Local">⇩</button>` : ""}
             <button class="session-delete" type="button" data-delete-session="${escapeHtml(session.id)}" data-delete-host="${escapeHtml(host.id)}" title="Delete session" aria-label="Delete session">✕</button>
           </div>`;
         }).join("");
@@ -2172,6 +2177,7 @@ function renderHostsModal() {
 
   const readDraft = () => {
     const val = (id) => { const el = $(`#${id}`); return el ? el.value.trim() : ""; };
+    const rawVal = (id) => { const el = $(`#${id}`); return el ? el.value : ""; };
     const d = {
       ...ms.draft,
       kind: val("hf-kind") || ms.draft.kind,
@@ -2188,7 +2194,7 @@ function renderHostsModal() {
       d.identity_file = val("hf-identity");
       d.ssh_options = val("hf-ssh-options");
       d.remote_zipapp = val("hf-zipapp") || ".local/share/superagent/mini_code.pyz";
-      d.ssh_password = val("hf-password");
+      d.ssh_password = rawVal("hf-password");
       d.clearPassword = !!ms.draft.clearPassword;
     }
     return d;
@@ -2924,6 +2930,53 @@ async function startEmptyNewChat() {
   else openNewChatModal();
 }
 
+function openExportSessionModal(session, hostId) {
+  if (!session) return;
+  const host = hostById(hostId);
+  const localHost = hosts().find((item) => item.kind === "local");
+  const defaultWorkdir = (localHost && localHost.workdir) || "~";
+  const title = session.title || "(new session)";
+  openModal(`${modalHead("Export session to Local", "Save a copy of this remote session into the Local host's sessions.")}
+    <div class="modal-section">
+      <div class="delete-session-title">${escapeHtml(title)}</div>
+      <div class="help">Source: ${escapeHtml(host ? host.name : hostId)}${host && host.ssh_target ? " (" + escapeHtml(host.ssh_target) + ")" : ""} · Session: <code>${escapeHtml(session.id)}</code></div>
+    </div>
+    <div class="modal-section">
+      <label class="field-label" for="export-workdir">Local working directory</label>
+      <input id="export-workdir" class="input mono" value="${escapeHtml(defaultWorkdir)}" placeholder="~/project">
+      <div class="help">The exported session keeps its transcript, history and model settings. Choose the local directory mini-code should use for tools when you resume it.</div>
+    </div>
+    <div id="export-error" class="form-error hidden"></div>
+    <div class="modal-actions">
+      <span class="spacer"></span>
+      <button class="ghost-btn" data-modal-close>Cancel</button>
+      <button class="primary-btn" id="export-confirm">Export to Local</button>
+    </div>`);
+  const input = $("#export-workdir");
+  if (input) setTimeout(() => input.focus(), 20);
+  $("#export-confirm").addEventListener("click", async () => {
+    const btn = $("#export-confirm");
+    const errBox = $("#export-error");
+    errBox.classList.add("hidden");
+    btn.disabled = true;
+    btn.textContent = "Exporting…";
+    try {
+      const workdir = $("#export-workdir").value.trim() || "~";
+      await api.exportSession(hostId, session.id, workdir);
+      store.collapsedHosts.delete("local");
+      localStorage.setItem("sa.collapsedHosts", JSON.stringify([...store.collapsedHosts]));
+      closeModal();
+      toast("Session exported to Local", "ok");
+      loadSessions();
+    } catch (err) {
+      errBox.textContent = err.message;
+      errBox.classList.remove("hidden");
+      btn.disabled = false;
+      btn.textContent = "Export to Local";
+    }
+  });
+}
+
 // ---------------------------------------------------------------------------
 // global event wiring
 // ---------------------------------------------------------------------------
@@ -2997,6 +3050,13 @@ function bindEvents() {
     els["sidebar-scrim"].classList.add("hidden");
   });
   els["sessions-list"].addEventListener("click", (e) => {
+    const exportBtn = e.target.closest("[data-export-session]");
+    if (exportBtn) {
+      const hostId = exportBtn.dataset.exportHost;
+      const session = hostSessions(hostId).find((s) => s.id === exportBtn.dataset.exportSession);
+      if (session) openExportSessionModal(session, hostId);
+      return;
+    }
     const deleteBtn = e.target.closest("[data-delete-session]");
     if (deleteBtn) {
       const hostId = deleteBtn.dataset.deleteHost;

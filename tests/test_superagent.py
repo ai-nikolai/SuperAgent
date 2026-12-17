@@ -816,6 +816,50 @@ class FakeSshTest(SuperAgentBase):
             remote_cache = os.path.join(self.remote_home, ".cache", "mini",
                                         "sessions", snapshot["mini_session_id"])
             self.assertTrue(os.path.isdir(remote_cache))
+            # Export copies the remote session into the Local session store.
+            local_home = os.path.join(self.tmp, "local-home")
+            local_project = os.path.join(self.tmp, "local-project")
+            os.makedirs(local_home)
+            os.makedirs(local_project)
+            old_home = os.environ.get("HOME")
+            os.environ["HOME"] = local_home
+            try:
+                exported = self.manager.export_session_to_local(
+                    "remote", snapshot["mini_session_id"], local_project)
+                self.assertTrue(exported["ok"])
+                local_dir = os.path.join(
+                    local_home, ".cache", "mini", "sessions",
+                    snapshot["mini_session_id"])
+                self.assertTrue(os.path.isdir(local_dir))
+                with open(os.path.join(local_dir, "session_info.json"),
+                          "r", encoding="utf-8") as handle:
+                    info = json.load(handle)
+                self.assertEqual(
+                    os.path.realpath(info["allowed_dir"]),
+                    os.path.realpath(local_project))
+                local_sessions = self.manager.list_sessions("local")
+                self.assertTrue(any(
+                    row["id"] == snapshot["mini_session_id"]
+                    for row in local_sessions))
+                restored = self.manager.open_chat({
+                    "host_id": "local", "workdir": local_project,
+                    "resume_session_id": snapshot["mini_session_id"],
+                    "options": {"model": "mock-model", "url": self.llm.url,
+                                "auto_mode": True},
+                    "ready_timeout": 15,
+                })
+                try:
+                    messages = [entry.get("content")
+                                for entry in restored["transcript"]
+                                if entry.get("type") == "message"]
+                    self.assertIn("remote hi", messages)
+                finally:
+                    self.manager.close_chat(restored["id"])
+            finally:
+                if old_home is None:
+                    os.environ.pop("HOME", None)
+                else:
+                    os.environ["HOME"] = old_home
             # A dropped SSH transport reconnects and resumes the remote session.
             session_id = chat.mini_session_id
             chat.connection._process.kill()

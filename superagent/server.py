@@ -256,6 +256,12 @@ class Handler(BaseHTTPRequestHandler):
             self._read_json()
             self._send_json(200, self.server.updater.install_latest())
             return
+        if (len(parts) == 6 and parts[:2] == ["api", "hosts"]
+                and parts[3] == "sessions" and parts[5] == "export"):
+            payload = self._read_json()
+            self._send_json(200, self.manager.export_session_to_local(
+                parts[2], parts[4], str(payload.get("workdir") or "")))
+            return
         if len(parts) == 4 and parts[:2] == ["api", "hosts"]:
             host_id, action = parts[2], parts[3]
             if action == "test":

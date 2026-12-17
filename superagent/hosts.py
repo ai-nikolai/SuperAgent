@@ -484,9 +484,17 @@ def resolve_remote_spec(host, timeout=15, refresh=False):
     output = (result.stdout or b"").decode("utf-8", "replace")
     error = (result.stderr or b"").decode("utf-8", "replace")
     if result.returncode != 0 and not output.strip():
+        detail = (error or "no output").strip()
+        if "Permission denied" in detail:
+            if str(host.get("ssh_password") or ""):
+                detail += ("\nHint: the saved SSH password was rejected; check it "
+                           "or use an SSH key/agent for this host.")
+            else:
+                detail += ("\nHint: no SSH password is saved for this host. Edit "
+                           "the host (Hosts panel) and enter the password, or "
+                           "configure an SSH key/agent.")
         raise HostError(
-            f"ssh probe failed ({result.returncode}): "
-            f"{(error or 'no output').strip()[:300]}")
+            f"ssh probe failed ({result.returncode}): {detail[:700]}")
     marker = ""
     for line in output.splitlines():
         line = line.strip()
@@ -788,6 +796,124 @@ def delete_host_session(host, config, session_id, workdir=None, timeout=25):
                 f"could not delete remote session: {detail or result.returncode}")
         return {"ok": True, "id": session_id}
     raise HostError("unknown host kind")
+
+
+def _extract_exported_session(payload, temp_root, session_id):
+    import io
+    import tarfile
+    try:
+        archive = tarfile.open(fileobj=io.BytesIO(payload), mode="r:gz")
+    except tarfile.TarError as exc:
+        raise HostError(f"remote session archive is unreadable: {exc}") from exc
+    with archive:
+        for member in archive.getmembers():
+            name = str(member.name or "").replace("\\", "/")
+            parts = [part for part in name.split("/")
+                     if part not in ("", ".")]
+            if not parts or parts[0] != session_id or ".." in parts:
+                continue
+            target = os.path.join(temp_root, *parts)
+            if member.isdir():
+                os.makedirs(target, exist_ok=True)
+            elif member.isfile():
+                os.makedirs(os.path.dirname(target), exist_ok=True)
+                source = archive.extractfile(member)
+                if source is None:
+                    continue
+                with open(target, "wb") as handle:
+                    shutil.copyfileobj(source, handle)
+    return os.path.join(temp_root, session_id)
+
+
+def export_host_session(host, config, session_id, local_workdir, timeout=120):
+    """Copy a remote SSH session's files into the local session cache."""
+    import time
+    if host.get("kind") != "ssh":
+        raise HostError("only SSH sessions can be exported to Local")
+    session_id = str(session_id or "").strip()
+    if not session_id:
+        raise HostError("session id is required")
+    sessions = list_host_sessions(host, config, timeout=timeout)
+    row = next((item for item in sessions
+                if isinstance(item, dict)
+                and str(item.get("id") or "") == session_id), None)
+    if row is None:
+        raise HostError(f"remote session {session_id!r} was not found")
+    path = str(row.get("path") or "").strip().rstrip("/")
+    if not path or os.path.basename(path) != session_id:
+        raise HostError("refusing to export an invalid session path")
+    parent = os.path.dirname(path)
+    script = f"tar -czf - -C {shlex.quote(parent)} -- {shlex.quote(session_id)}"
+    result = _ssh_run(host, script, timeout=timeout)
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout or b"").decode(
+            "utf-8", "replace").strip()[:500]
+        raise HostError(
+            f"could not read remote session archive: {detail or result.returncode}")
+    if not result.stdout:
+        raise HostError("remote session archive was empty")
+    local_root = os.path.expanduser("~/.cache/mini/sessions")
+    os.makedirs(local_root, exist_ok=True)
+    target = os.path.join(local_root, session_id)
+    temp_root = tempfile.mkdtemp(prefix=f".export-{session_id}-", dir=local_root)
+    try:
+        session_dir = _extract_exported_session(
+            result.stdout, temp_root, session_id)
+        if not os.path.isdir(session_dir):
+            raise HostError("remote session archive had no session folder")
+        if not os.path.isfile(os.path.join(session_dir, "summary_history.json")):
+            raise HostError("remote session is missing summary_history.json")
+        workdir = os.path.abspath(os.path.expanduser(
+            str(local_workdir or "").strip() or "~"))
+        info_path = os.path.join(session_dir, "session_info.json")
+        info = {}
+        try:
+            with open(info_path, "r", encoding="utf-8") as handle:
+                loaded = json.load(handle)
+            if isinstance(loaded, dict):
+                info = loaded
+        except (OSError, ValueError):
+            info = {}
+        info.update({
+            "session_id": session_id,
+            "allowed_dir": workdir,
+            "model": info.get("model") or row.get("model") or "",
+            "server_url": info.get("server_url") or row.get("server_url") or "",
+            "updated_at": time.time(),
+        })
+        with open(info_path, "w", encoding="utf-8") as handle:
+            json.dump(info, handle, indent=2, ensure_ascii=False)
+        for filename in ("settings.json",):
+            settings_path = os.path.join(session_dir, filename)
+            if os.path.isfile(settings_path):
+                try:
+                    os.chmod(settings_path, 0o600)
+                except OSError:
+                    pass
+        try:
+            os.chmod(session_dir, 0o700)
+        except OSError:
+            pass
+        if os.path.abspath(os.path.dirname(target)) != os.path.abspath(local_root):
+            raise HostError("invalid export destination")
+        if os.path.isdir(target):
+            shutil.rmtree(target)
+        elif os.path.exists(target):
+            os.unlink(target)
+        os.replace(session_dir, target)
+        return {
+            "ok": True,
+            "id": session_id,
+            "host_id": "local",
+            "source_host_id": host.get("id"),
+            "path": target,
+            "workdir": workdir,
+            "title": row.get("title") or "",
+            "model": info.get("model") or "",
+            "server_url": info.get("server_url") or "",
+        }
+    finally:
+        shutil.rmtree(temp_root, ignore_errors=True)
 
 
 # ---------------------------------------------------------------------------
