@@ -1385,7 +1385,18 @@ class Manager:
                 cleaned[key] = str(options[key])
         if options.get("max_tokens") not in (None, ""):
             cleaned["max_tokens"] = options.get("max_tokens")
+        resume = str(payload.get("resume_session_id")
+                     or payload.get("session_id") or "").strip() or None
         provider_id = str(payload.get("provider_id") or "").strip() or None
+        if not provider_id and resume:
+            with self._lock:
+                stored = (self.config.get("session_providers") or {}).get(
+                    f"{host_id}:{resume}")
+                if stored and not any(
+                        p.get("id") == stored
+                        for p in self.config.get("providers", [])):
+                    stored = None
+            provider_id = stored
         provider = self.get_provider(provider_id) if provider_id else None
         if provider:
             if not cleaned.get("url") and provider.get("base_url"):
@@ -1397,8 +1408,6 @@ class Manager:
             provider_id = provider["id"]
         else:
             provider_id = None
-        resume = str(payload.get("resume_session_id")
-                     or payload.get("session_id") or "").strip() or None
         chat_id = uuid.uuid4().hex[:16]
         chat = Chat(self, chat_id, host_id, workdir, cleaned,
                     resume_session=resume, provider_id=provider_id)
