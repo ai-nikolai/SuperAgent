@@ -62,11 +62,23 @@ jobs:
       - name: Build single-file app
         run: python scripts/build_app.py
 
+      - name: Stage release binary with platform asset name
+        shell: python
+        env:
+          ASSET: ${{ steps.meta.outputs.asset }}
+          SOURCE_PATH: ${{ steps.meta.outputs.path }}
+        run: |
+          import os, shutil
+          source = os.environ["SOURCE_PATH"]
+          target = os.path.join("dist", os.environ["ASSET"])
+          shutil.copy2(source, target)
+          print(f"{source} -> {target}")
+
       - name: Upload release binary
         uses: actions/upload-artifact@v4
         with:
           name: ${{ steps.meta.outputs.asset }}
-          path: ${{ steps.meta.outputs.path }}
+          path: dist/${{ steps.meta.outputs.asset }}
           if-no-files-found: error
 
   publish:
