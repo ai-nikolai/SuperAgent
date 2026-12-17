@@ -1,4 +1,4 @@
 """SuperAgent - a minimal, local-first desktop frontend for mini-code."""
 
-__version__ = "0.1.15"
+__version__ = "0.1.16"
 PROTOCOL_VERSION = 1

@@ -273,8 +273,7 @@ const els = {};
 function cacheEls() {
   for (const id of [
     "app", "sidebar", "sidebar-close", "sidebar-open", "sidebar-scrim",
-    "new-chat-btn", "host-select", "hosts-btn", "refresh-sessions",
-    "sidebar-provider-select", "sidebar-provider-refresh",
+    "new-chat-btn", "hosts-btn", "refresh-sessions",
     "sessions-list", "settings-btn", "providers-btn", "app-version",
     "brand-home", "home-view", "chat-pane",
     "chat-title", "chat-meta", "context-meter", "context-fill",
@@ -370,54 +369,6 @@ function hostById(id) { return hosts().find((h) => h.id === id) || null; }
 function activeHost() { return hostById(store.activeHostId) || hosts()[0] || null; }
 function providers() { return store.state.providers || []; }
 function providerById(id) { return providers().find((p) => p.id === id) || null; }
-
-function renderHostSelect() {
-  const select = els["host-select"];
-  const current = store.activeHostId;
-  select.innerHTML = hosts().map((host) => {
-    const detail = host.kind === "ssh" ? `SSH · ${host.ssh_target || ""}` : "Local";
-    return `<option value="${escapeHtml(host.id)}">${escapeHtml(host.name)} — ${escapeHtml(detail)}</option>`;
-  }).join("");
-  if (current && hosts().some((h) => h.id === current)) select.value = current;
-}
-
-function renderSidebarProvider() {
-  const select = els["sidebar-provider-select"];
-  if (!select) return;
-  const chat = store.chat;
-  const list = providers();
-  const current = chat
-    ? (chat.provider_id || "")
-    : (store.state.default_provider || (list[0] ? list[0].id : ""));
-  const disabled = !list.length || !chat || !chat.connected;
-  const sig = JSON.stringify([
-    chat ? chat.id : null, chat ? chat.provider_id : null,
-    chat ? chat.connected : null, list.map((p) => p.id),
-    store.state.default_provider,
-  ]);
-  if (select.dataset.sig === sig) {
-    select.disabled = disabled;
-    return;
-  }
-  select.dataset.sig = sig;
-  if (!list.length) {
-    select.innerHTML = `<option value="">No providers</option>`;
-    select.value = "";
-    select.disabled = true;
-    return;
-  }
-  let options = "";
-  if (chat && (!current || !list.some((p) => p.id === current))) {
-    options += `<option value="">Session settings (manual)</option>`;
-  }
-  options += list.map((p) => `<option value="${escapeHtml(p.id)}" ${p.id === current ? "selected" : ""}>${escapeHtml(p.name)}${p.id === store.state.default_provider ? " (default)" : ""}</option>`).join("");
-  select.innerHTML = options;
-  select.value = current && list.some((p) => p.id === current) ? current : "";
-  select.disabled = disabled;
-  select.title = chat
-    ? "Current session provider"
-    : "Default provider for new sessions (open a session to switch)";
-}
 
 function hostSessions(hostId) {
   return store.sessionsByHost[hostId] || [];
@@ -526,17 +477,6 @@ async function loadSessions() {
   }
   renderSessions();
   if (store.showHome) renderHome();
-}
-
-async function selectHost(hostId, { persist = true } = {}) {
-  store.activeHostId = hostId;
-  localStorage.setItem("sa.host", hostId);
-  renderHostSelect();
-  renderSessions();
-  if (persist) {
-    try { await api.preferences({ last_host: hostId }); } catch { /* non-fatal */ }
-  }
-  loadSessions();
 }
 
 // ---------------------------------------------------------------------------
@@ -721,12 +661,9 @@ async function refreshProviderState() {
   const res = await api.providers();
   store.state.providers = res.providers || [];
   store.state.default_provider = res.default_provider || null;
-  for (const id of ["composer-provider-select", "sidebar-provider-select"]) {
-    const select = els[id];
-    if (select) select.dataset.sig = "";
-  }
+  const composerSelect = els["composer-provider-select"];
+  if (composerSelect) composerSelect.dataset.sig = "";
   renderComposerProvider();
-  renderSidebarProvider();
   if (store.showHome) renderHome();
   if (store.activeHostId) refreshSessionsSafe();
   return res;
@@ -736,30 +673,29 @@ async function applyProviderToChat(providerId) {
   const chat = store.chat;
   if (!chat || !providerId) {
     renderComposerProvider();
-    renderSidebarProvider();
     return;
   }
   const provider = providerById(providerId);
-  for (const id of ["composer-provider-select", "sidebar-provider-select"]) {
-    const select = els[id];
-    if (select) select.disabled = true;
-  }
+  const select = els["composer-provider-select"];
+  if (select) select.disabled = true;
   try {
-    await api.applyProvider(chat.id, providerId);
-    chat.provider_id = providerId;
-    toast(`Using provider ${provider ? provider.name : providerId}`, "ok");
+    const result = await api.applyProvider(chat.id, providerId);
+    chat.provider_id = (result && result.provider_id) || providerId;
+    if (result && result.state) chat.state = result.state;
+    if (result && Array.isArray(result.providers)) store.state.providers = result.providers;
+    store.state.default_provider = (result && result.default_provider) || providerId;
+    const composerSelect = els["composer-provider-select"];
+    if (composerSelect) composerSelect.dataset.sig = "";
+    renderComposerProvider();
+    toast(`Using provider ${provider ? provider.name : providerId} — now the default for new sessions`, "ok");
     renderHeader();
     renderDrawer();
     refreshSessionsSafe();
   } catch (err) {
     toast(err.message, "error");
   }
-  for (const id of ["composer-provider-select", "sidebar-provider-select"]) {
-    const select = els[id];
-    if (select) select.dataset.sig = "";
-  }
+  if (select) select.dataset.sig = "";
   renderComposerProvider();
-  renderSidebarProvider();
   renderComposer();
 }
 
@@ -1511,7 +1447,6 @@ function openNewChatModal(prefill = {}) {
       const snapshot = await api.openChat(payload);
       closeModal();
       store.activeHostId = chosenHost;
-      renderHostSelect();
       await attachSnapshot(snapshot);
       const draft = store.pendingDraft;
       store.pendingDraft = null;
@@ -1724,7 +1659,17 @@ async function openSettingsModal() {
     const btn = $("#settings-save");
     btn.disabled = true; btn.textContent = "Saving…";
     try {
-      await api.setSettings(chat.id, changes);
+      const result = await api.setSettings(chat.id, changes);
+      if (result && result.state) chat.state = result.state;
+      if (result && Array.isArray(result.providers)) store.state.providers = result.providers;
+      if (result && result.default_provider !== undefined) store.state.default_provider = result.default_provider;
+      if (result && result.provider_id) chat.provider_id = result.provider_id;
+      const composerSelect = els["composer-provider-select"];
+      if (composerSelect) composerSelect.dataset.sig = "";
+      renderComposerProvider();
+      renderHeader();
+      renderDrawer();
+      if (store.showHome) renderHome();
       closeModal();
       toast("Settings saved", "ok");
       refreshStateSilent();
@@ -1858,7 +1803,6 @@ function renderProvidersModal() {
       ms.deleteArmed = false;
       ms.draft = providerDraftFrom(res.provider);
       renderComposerProvider();
-      renderSidebarProvider();
       if (store.showHome) renderHome();
       if (store.activeHostId) refreshSessionsSafe();
       return res.provider.id;
@@ -1951,7 +1895,6 @@ function renderProvidersModal() {
         store.state.providers = res.providers || [];
         store.state.default_provider = res.default_provider || null;
         renderComposerProvider();
-        renderSidebarProvider();
         if (store.activeHostId) refreshSessionsSafe();
         ms.selectedId = store.state.default_provider || (store.state.providers[0] ? store.state.providers[0].id : null);
         const next = providers().find((p) => p.id === ms.selectedId) || null;
@@ -2278,7 +2221,6 @@ function renderHostsModal() {
       ms.editingNew = false;
       store.state.hosts = res.hosts;
       if (!hosts().some((h) => h.id === store.activeHostId)) store.activeHostId = res.host.id;
-      renderHostSelect();
       loadSessions();
       if (store.showHome) renderHome();
       return res.host.id;
@@ -2387,7 +2329,6 @@ function renderHostsModal() {
         ms.deleteArmed = false;
         ms.draft = null;
         ms.probe = null;
-        renderHostSelect();
         loadSessions();
         if (store.showHome) renderHome();
         renderHostsModal();
@@ -2535,7 +2476,6 @@ function applySnapshot(snapshot) {
   if (snapshot.host_id && snapshot.host_id !== store.activeHostId) {
     store.activeHostId = snapshot.host_id;
     localStorage.setItem("sa.host", snapshot.host_id);
-    renderHostSelect();
     loadSessions();
   }
   renderAll({ scroll: true });
@@ -2579,7 +2519,7 @@ function connectEvents(chatId) {
       store.sseDown = false;
       localStorage.setItem("sa.chat", chat.id);
       renderHeader(); renderTransportBanner(); renderPending(); renderComposer();
-      renderComposerProvider(); renderSidebarProvider(); renderDrawer();
+      renderComposerProvider(); renderDrawer();
       renderTranscript({ forceScroll: wasStick });
       return;
     }
@@ -2623,7 +2563,7 @@ function handleProtocolEvent(event) {
     chat.transport = event.transport || { status: "connected", message: "", detail: "" };
     store.sseDown = false;
     renderHeader(); renderTransportBanner(); renderPending(); renderComposer();
-    renderComposerProvider(); renderSidebarProvider();
+    renderComposerProvider();
     renderTranscript({ forceScroll: true });
     renderDrawer();
     refreshSessionsSafe();
@@ -2633,7 +2573,6 @@ function handleProtocolEvent(event) {
     chat.provider_id = event.provider_id || null;
     renderHeader();
     renderComposerProvider();
-    renderSidebarProvider();
     renderDrawer();
     refreshSessionsSafe();
     return;
@@ -2925,7 +2864,6 @@ async function resumeSession(session, hostId) {
   if (store.activeHostId !== host.id) {
     store.activeHostId = host.id;
     localStorage.setItem("sa.host", host.id);
-    renderHostSelect();
   }
   const workdir = session.allowed_dir || host.workdir || (host.kind === "ssh" ? "~" : "");
   toast("Opening session…");
@@ -2992,7 +2930,6 @@ async function startEmptyNewChat() {
 
 function renderAll({ scroll = false } = {}) {
   applyTheme();
-  renderHostSelect();
   renderSessions();
   renderHeader();
   renderTransportBanner();
@@ -3000,7 +2937,6 @@ function renderAll({ scroll = false } = {}) {
   renderPending();
   renderComposer();
   renderComposerProvider();
-  renderSidebarProvider();
   renderWorkspaceView();
   renderDrawer();
 }
@@ -3023,18 +2959,10 @@ function bindEvents() {
     else if (action === "theme") openAppearanceModal();
   });
   els["new-chat-btn"].addEventListener("click", () => openNewChatModal());
-  els["host-select"].addEventListener("change", (e) => selectHost(e.target.value));
   els["hosts-btn"].addEventListener("click", () => openHostsModal());
   els["refresh-sessions"].addEventListener("click", () => loadSessions());
   els["settings-btn"].addEventListener("click", () => openSettingsModal());
   els["providers-btn"].addEventListener("click", () => openProvidersModal());
-  els["sidebar-provider-select"].addEventListener("change", (e) => {
-    if (e.target.value) applyProviderToChat(e.target.value);
-    else renderSidebarProvider();
-  });
-  els["sidebar-provider-refresh"].addEventListener("click", () => {
-    refreshProvidersWithButton(els["sidebar-provider-refresh"]);
-  });
   els["update-btn"].addEventListener("click", () => openUpdateModal());
   els["theme-toggle"].addEventListener("click", () => openAppearanceModal());
   els["drawer-toggle"].addEventListener("click", () => {
@@ -3223,7 +3151,6 @@ async function boot() {
     ? savedHost
     : (store.state.last_host && hosts().some((h) => h.id === store.state.last_host)
       ? store.state.last_host : (hosts()[0] ? hosts()[0].id : null));
-  renderHostSelect();
   renderAll();
   loadSessions();
   const savedChat = localStorage.getItem("sa.chat");

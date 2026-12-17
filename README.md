@@ -55,16 +55,19 @@ fast web UI served from your own machine and shown in a native window.
   explanations.
 - **Global model providers** — save any number of reusable OpenAI-compatible
   endpoints (name, base URL, model, API key) with a default for new sessions;
-  pick one when starting a chat; in an active session the sidebar provider
-  row and composer selector switch providers live and refresh provider
-  definitions. Keys stay local in the 0600 config file and are never returned
-  to the browser.
+  pick one when starting a chat; in an active session the composer has a
+  provider selector and refresh button to switch providers live and reload
+  provider definitions. Switching provider in a session, or editing
+  Model/Server URL/API key in Session settings, makes that provider the new
+  default for subsequent sessions (provider records are updated to match).
+  Keys stay local in the 0600 config file and are never returned to the
+  browser.
 - **Host-grouped sessions** — the sidebar always shows every configured host
   with its saved sessions in collapsible sections (including hosts with no
   sessions or a connection error). Each session has a delete action with
-  confirmation; deleting the active session closes it cleanly. A
-  session-settings gear sits next to the current provider picker, and hosts,
-  providers, session settings and appearance each live in one clear place.
+  confirmation; deleting the active session closes it cleanly. The sidebar
+  footer has three compact buttons for **Hosts**, **Providers** and
+  **Session settings**.
 - **Theme picker** — Appearance opens a list of themes (System, Light, Solar
   Night) instead of cycling through them.
 - **In-app updates** — the prominent **Update** button in the top bar checks
@@ -220,16 +223,14 @@ on every push, pull request and manual dispatch:
    turns off Ask permission for that session immediately, so later calls are
    not prompted (destructive DENY-tier commands are still refused).
 4. Use the **Context** drawer for the plan/goal, todo list, background tasks,
-   token usage and context-window occupancy. Open **Session settings** (the
-   gear next to the provider picker in the sidebar) for mini-code's actual
-   per-session settings: generation limits, plan strategy + strict
-   verification + nudge options, compaction strategy,
-   shell/subagent/skill/permission flags, runtime recovery strategy, todo
-   tracking, scratchpad and display. Sessions in the sidebar are grouped by
-   host under collapsible headers (all hosts stay visible), and each session
-   can be deleted from its row. Use **Model providers** at the bottom
-   of the sidebar to manage global endpoints (add as many as you need) and
-   choose the default for new sessions.
+   token usage and context-window occupancy. Use the three sidebar footer
+   buttons — **Hosts**, **Providers** and **Session settings** — to manage SSH
+   hosts, global model endpoints and mini-code's per-session settings
+   (generation limits, plan strategy + strict verification + nudge options,
+   compaction strategy, shell/subagent/skill/permission flags, runtime
+   recovery strategy, todo tracking, scratchpad and display). Sessions in the
+   sidebar are grouped by host under collapsible headers (all hosts stay
+   visible), and each session can be deleted from its row.
 5. Slash commands like `/help`, `/plan`, `/context`, `/todo`, `/background`,
    `/history`, `/reset`, `/image` work in the composer just as in the CLI.
 

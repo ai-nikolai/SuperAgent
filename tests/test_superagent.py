@@ -492,6 +492,20 @@ class ChatFlowTest(SuperAgentBase):
                 time.sleep(0.1)
             self.assertEqual(chat.state.get("model"), "model-two")
             self.assertEqual(chat.provider_id, second["provider"]["id"])
+            self.assertEqual(
+                manager.providers_state()["default_provider"],
+                second["provider"]["id"])
+            # Editing provider fields in Session settings keeps them sticky.
+            saved_settings = manager.update_chat_settings(
+                chat.id, {"model": "model-three"})
+            self.assertEqual(saved_settings["provider_id"],
+                             second["provider"]["id"])
+            self.assertEqual(
+                manager.providers_state()["default_provider"],
+                second["provider"]["id"])
+            self.assertEqual(
+                manager.get_provider(second["provider"]["id"])["model"],
+                "model-three")
             listed = manager.list_sessions("local", workdir=self.tmp)
             session_row = next(
                 row for row in listed if row["id"] == chat.mini_session_id)

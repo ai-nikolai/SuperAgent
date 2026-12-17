@@ -298,7 +298,8 @@ class Handler(BaseHTTPRequestHandler):
                 changes = payload.get("changes")
                 if not isinstance(changes, dict):
                     raise RequestError(400, "changes object is required")
-                self._send_json(200, chat.set_settings(changes))
+                self._send_json(200, self.manager.update_chat_settings(
+                    chat_id, changes))
                 return
             if action == "apply-provider":
                 provider_id = str(payload.get("provider_id") or "")

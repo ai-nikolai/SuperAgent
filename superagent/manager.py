@@ -1202,7 +1202,99 @@ class Manager:
             })
         self._remember_session_provider(host_id, mini_session_id,
                                         provider["id"])
-        return result
+        # Choosing a provider in a session makes it the default for new ones.
+        with self._lock:
+            if self.config.get("default_provider") != provider["id"]:
+                self.config["default_provider"] = provider["id"]
+                config_mod.save_config(self.config)
+            return {
+                **result,
+                "provider_id": provider["id"],
+                "providers": [config_mod.public_provider(item)
+                              for item in self.config.get("providers", [])],
+                "default_provider": self.config.get("default_provider"),
+            }
+
+    def update_chat_settings(self, chat_id, changes):
+        """Apply session settings and make model-provider edits sticky."""
+        chat = self.get_chat(chat_id)
+        if not isinstance(changes, dict) or not changes:
+            raise ChatError("no changes provided")
+        result = chat.set_settings(changes)
+        if any(key in changes for key in ("model", "url", "api-key")):
+            self._sticky_provider_from_settings(chat, changes)
+        with self._lock:
+            providers = [config_mod.public_provider(item)
+                         for item in self.config.get("providers", [])]
+            default_provider = self.config.get("default_provider")
+        with chat.lock:
+            provider_id = chat.provider_id
+            state = copy.deepcopy(chat.state)
+        return {
+            **result,
+            "state": result.get("state", state),
+            "provider_id": provider_id,
+            "providers": providers,
+            "default_provider": default_provider,
+        }
+
+    def _sticky_provider_from_settings(self, chat, changes):
+        """Keep a provider edit made in Session settings for future sessions."""
+        model = str(changes.get("model") or "").strip()
+        url = str(changes.get("url") or "").strip()
+        has_key = "api-key" in changes
+        key = str(changes.get("api-key") or "")
+        with chat.lock:
+            state = dict(chat.state or {})
+            provider_id = chat.provider_id
+            host_id = chat.host_id
+            session_id = chat.mini_session_id
+        if not model:
+            model = str(state.get("model") or "").strip()
+        if not url:
+            url = str(state.get("server_url") or "").strip()
+        if not url and not model:
+            return
+        with self._lock:
+            providers = self.config.setdefault("providers", [])
+            provider = next((item for item in providers
+                             if item.get("id") == provider_id), None) if provider_id else None
+            if provider is None and url:
+                provider = next((item for item in providers
+                                 if str(item.get("base_url") or "").strip() == url
+                                 and (not model or str(item.get("model") or "").strip() == model)),
+                                None)
+            if provider is None:
+                if not url.startswith(("http://", "https://")):
+                    return
+                base_name = model or url
+                slug = re.sub(r"[^a-z0-9]+", "-", base_name.lower()).strip("-") or "provider"
+                candidate = slug
+                counter = 2
+                while any(item.get("id") == candidate for item in providers):
+                    candidate = f"{slug}-{counter}"
+                    counter += 1
+                provider = {
+                    "id": candidate,
+                    "name": model or "Session provider",
+                    "base_url": url,
+                    "model": model,
+                    "api_key": key if has_key else "",
+                }
+                providers.append(provider)
+            else:
+                if url.startswith(("http://", "https://")):
+                    provider["base_url"] = url
+                if model:
+                    provider["model"] = model
+                if has_key:
+                    provider["api_key"] = key
+            self.config["default_provider"] = provider["id"]
+            config_mod.save_config(self.config)
+            target_id = provider["id"]
+        with chat.lock:
+            chat.provider_id = target_id
+        self._remember_session_provider(host_id, session_id, target_id)
 
     # -- chat lifecycle ----------------------------------------------------
 
