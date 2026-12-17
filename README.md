@@ -175,11 +175,13 @@ on every push, pull request and manual dispatch:
    - **Plan mode** (`--plan`), **Ask permission** (`--ask-permission`),
      **Todo tracking** (`--dynamic-todo-tracking`), **Sub-agents**,
      **Background tasks**, **Scratchpad**
-   - optional model / server URL / API key / extra CLI args overrides
+   - optional model / server URL / API key overrides
 3. Chat. Tool calls appear as collapsible cards with parameters and results;
    edit/write calls show a diff-style preview. When a permission is needed,
-   a card appears above the composer with **Allow / Deny** (and choices/inputs
-   for other prompts).
+   a card appears above the composer with **Allow / Always allow / Deny** (and
+   choices/inputs for other prompts). **Always allow** turns on Sudo mode and
+   turns off Ask permission for that session immediately, so later calls are
+   not prompted (destructive DENY-tier commands are still refused).
 4. Use the **Context** drawer for the plan/goal, todo list, background tasks,
    token usage and context-window occupancy. Open **Session settings** (gear
    in the top bar or the sidebar) for mini-code's actual per-session settings:

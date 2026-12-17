@@ -856,6 +856,7 @@ function renderPending() {
       <div class="pending-actions">
         <span class="spacer"></span>
         <button class="ghost-btn" data-respond="deny">Deny</button>
+        <button class="ghost-btn" data-respond="always" title="Turn on Sudo mode and turn off Ask permission for this session">Always allow</button>
         <button class="primary-btn" data-respond="allow">Allow</button>
       </div>
     </div>`;
@@ -892,8 +893,9 @@ async function respondPending(action, card) {
   const req = (chat.pending || []).find((p) => p.id === requestId);
   if (!req) return;
   let value = null;
+  let alwaysAllowed = false;
   if (req.kind === "permission") {
-    value = action === "allow";
+    value = action === "allow" ? true : (action === "always" ? "always" : false);
   } else if (req.kind === "choice") {
     if (action === "exit") value = null;
     else {
@@ -906,8 +908,20 @@ async function respondPending(action, card) {
   }
   $$("button", card).forEach((b) => { b.disabled = true; });
   try {
+    if (req.kind === "permission" && action === "always") {
+      // mini-code applies the response "always" by turning on Sudo mode and
+      // turning off Ask permission for this session before continuing, so
+      // later calls in this turn are not prompted either.
+      if (chat.state) chat.state = { ...chat.state, permissions: "sudo" };
+      alwaysAllowed = true;
+    }
     await api.respond(chat.id, requestId, value);
     chat.pending = chat.pending.filter((p) => p.id !== requestId);
+    if (alwaysAllowed) {
+      toast("Always allowing in this session — Sudo mode on, Ask permission off", "ok");
+      renderHeader();
+      renderDrawer();
+    }
     renderPending();
     renderComposer();
   } catch (err) {
