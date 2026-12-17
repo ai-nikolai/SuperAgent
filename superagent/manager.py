@@ -1,0 +1,1083 @@
+"""Chat/session management on top of the mini-code NDJSON protocol.
+
+A :class:`Chat` is one SuperAgent conversation backed by one long-lived
+``mini-code --protocol`` process (local or over SSH).  The chat keeps a
+canonical transcript and state snapshot so SSE clients can attach, disconnect
+and reconnect without losing anything.  If the transport dies unexpectedly
+(SSH drop, remote reboot, ...), the chat automatically restarts it with
+``--restore-session <id>`` - conversations are persisted remotely by
+mini-code after every turn, so reconnecting resumes where the user left off.
+"""
+from __future__ import annotations
+
+import concurrent.futures
+import copy
+import os
+import queue
+import re
+import threading
+import time
+import uuid
+from collections import deque
+
+from . import __version__
+from . import config as config_mod
+from . import hosts as hosts_mod
+from .protocol import ProtocolConnection, TransportError
+
+
+class ChatError(RuntimeError):
+    pass
+
+
+class NotFoundError(ChatError):
+    pass
+
+
+# User messages the agent loop injects internally (planning, compaction,
+# image notes).  They are hidden from the visible transcript.
+_INTERNAL_USER_PREFIXES = (
+    "Current plan for the goal (from CURRENT_PLAN.md):",
+    "Recovery plan for the goal:",
+    "Plan completion summary (from CURRENT_PLAN.md):",
+    "Plan verification (from CURRENT_PLAN.md):",
+    "Plan verification (open-plan):",
+    "Image read from the task:",
+    "Here is a summary of our earlier conversation so far:",
+    "The current goal / latest user instruction (from CURRENT_GOAL.md):",
+    "Your open-plan document (from .mini/PLAN.md):",
+)
+
+_NOISY_INFO_PREFIXES = (
+    "Saved usage to:",
+    "LLM seems to have to an end of the task.",
+    "Continuing with LLM calls until no more tool calls.",
+    "Saved session to ",
+)
+
+
+def _collapse(text, limit=80):
+    one = " ".join(str(text or "").split())
+    if len(one) > limit:
+        return one[: limit - 1].rstrip() + "\u2026"
+    return one
+
+
+def _is_internal_user_message(text):
+    if not isinstance(text, str):
+        return False
+    stripped = text.lstrip()
+    return any(stripped.startswith(prefix)
+               for prefix in _INTERNAL_USER_PREFIXES)
+
+
+def _tool_result_ok(result):
+    text = "" if result is None else str(result)
+    return not text.startswith(("Error", "User denied", "Command refused",
+                                "Refused"))
+
+
+class Chat:
+    """One conversation and its protocol process."""
+
+    def __init__(self, manager, chat_id, host_id, workdir, options,
+                 resume_session=None):
+        self.manager = manager
+        self.id = chat_id
+        self.host_id = host_id
+        self.workdir = workdir
+        self.options = dict(options or {})
+        self.resume_session = resume_session or None
+        self.mini_session_id = resume_session or None
+        self.created_at = time.time()
+        self.title = ""
+
+        self.lock = threading.RLock()
+        self.connection = None
+        self.closed = False
+        self.connected = False
+        self.busy = False
+        self.status = None
+        self.streaming = {"active": False, "content": "", "reasoning": ""}
+        self.state = {}
+        self.transcript = []
+        self.pending = {}
+        self.last_usage = None
+        self.logs = deque(maxlen=300)
+        self.transport = {"status": "connecting",
+                          "message": "Starting mini-code\u2026"}
+        self.subscribers = set()
+        self.waiters = {}
+        self._seq = 0
+        self._tool_entries = {}
+        self._saw_shutdown = False
+
+        # startup / reconnect bookkeeping
+        self._starting = False
+        self._start_exit = None
+        self._ready_event = threading.Event()
+        self._exited_event = threading.Event()
+        self._attempt_lost = threading.Event()
+        self._reconnecting = False
+        self._reconnect_generation = 0
+        self.start_error = None
+        self._version = None
+
+    # -- entry helpers -----------------------------------------------------
+
+    def _new_entry_id(self):
+        self._seq += 1
+        return f"e{self._seq}"
+
+    def _entry_message(self, role, content, reasoning=None, interrupted=False):
+        entry = {
+            "id": self._new_entry_id(),
+            "type": "message",
+            "role": role,
+            "content": content or "",
+            "created_at": time.time(),
+        }
+        if reasoning:
+            entry["reasoning"] = reasoning
+        if interrupted:
+            entry["interrupted"] = True
+        return entry
+
+    def _entry_tool(self, call_id, name, params):
+        return {
+            "id": self._new_entry_id(),
+            "type": "tool",
+            "call_id": call_id,
+            "name": name or "tool",
+            "params": params if isinstance(params, dict) else {},
+            "status": "running",
+            "result": "",
+            "created_at": time.time(),
+        }
+
+    def _entry_notice(self, level, message):
+        return {
+            "id": self._new_entry_id(),
+            "type": "notice",
+            "level": level or "info",
+            "message": str(message),
+            "created_at": time.time(),
+        }
+
+    def _entry_panel(self, panel, title, lines):
+        return {
+            "id": self._new_entry_id(),
+            "type": "panel",
+            "panel": panel or "box",
+            "title": title or "",
+            "lines": [str(line) for line in (lines or [])],
+            "created_at": time.time(),
+        }
+
+    def _convert_transcript_locked(self, raw_messages):
+        """Turn mini-code's raw message list into UI transcript entries."""
+        entries = []
+        tools_by_id = {}
+        for message in raw_messages or []:
+            if not isinstance(message, dict):
+                continue
+            role = message.get("role")
+            content = message.get("content") or ""
+            if role == "user":
+                if _is_internal_user_message(content):
+                    continue
+                if not str(content).strip():
+                    continue
+                entries.append(self._entry_message("user", content))
+            elif role == "assistant":
+                reasoning = message.get("reasoning_content") or None
+                calls = message.get("tool_calls") or []
+                if str(content).strip() or reasoning:
+                    entries.append(self._entry_message(
+                        "assistant", content, reasoning=reasoning))
+                for call in calls:
+                    if not isinstance(call, dict):
+                        continue
+                    call_id = call.get("id") or self._new_entry_id()
+                    entry = self._entry_tool(
+                        call_id, call.get("name", "tool"),
+                        call.get("arguments") or {})
+                    entry["status"] = "done"
+                    entries.append(entry)
+                    tools_by_id[call_id] = entry
+            elif role == "tool":
+                call_id = message.get("tool_call_id") or ""
+                result = message.get("content") or ""
+                entry = tools_by_id.get(call_id)
+                if entry is None:
+                    entry = self._entry_tool(call_id, "tool", {})
+                    entries.append(entry)
+                    tools_by_id[call_id] = entry
+                entry["result"] = result
+                entry["status"] = "ok" if _tool_result_ok(result) else "error"
+        self._tool_entries = tools_by_id
+        return entries
+
+    def _update_title_locked(self):
+        for entry in self.transcript:
+            if entry.get("type") == "message" and entry.get("role") == "user":
+                text = _collapse(entry.get("content"), 70)
+                if text:
+                    self.title = text
+                    return
+        self.title = self.title or "New session"
+
+    # -- snapshots / subscriptions ----------------------------------------
+
+    def _snapshot_locked(self):
+        return {
+            "id": self.id,
+            "host_id": self.host_id,
+            "mini_session_id": self.mini_session_id,
+            "resume_session": self.resume_session,
+            "title": self.title or "New session",
+            "workdir": self.workdir,
+            "options": copy.deepcopy(self.options),
+            "created_at": self.created_at,
+            "state": copy.deepcopy(self.state),
+            "transcript": list(self.transcript),
+            "busy": self.busy,
+            "status": copy.deepcopy(self.status),
+            "streaming": dict(self.streaming),
+            "pending": [copy.deepcopy(p) for p in self.pending.values()],
+            "connected": self.connected,
+            "transport": dict(self.transport),
+            "last_usage": copy.deepcopy(self.last_usage),
+            "logs": list(self.logs)[-80:],
+            "version": self._version,
+            "closed": self.closed,
+        }
+
+    def snapshot(self):
+        with self.lock:
+            return self._snapshot_locked()
+
+    def summary(self):
+        with self.lock:
+            return {
+                "id": self.id,
+                "host_id": self.host_id,
+                "mini_session_id": self.mini_session_id,
+                "title": self.title or "New session",
+                "workdir": self.workdir,
+                "busy": self.busy,
+                "connected": self.connected,
+                "transport": dict(self.transport),
+                "created_at": self.created_at,
+                "options": copy.deepcopy(self.options),
+            }
+
+    def subscribe(self):
+        inbox = queue.Queue()
+        with self.lock:
+            snapshot = self._snapshot_locked()
+            self.subscribers.add(inbox)
+        return inbox, snapshot
+
+    def unsubscribe(self, inbox):
+        with self.lock:
+            self.subscribers.discard(inbox)
+
+    def _broadcast_locked(self, event):
+        for inbox in list(self.subscribers):
+            try:
+                inbox.put_nowait(event)
+            except Exception:
+                pass
+
+    def _broadcast(self, event):
+        with self.lock:
+            self._broadcast_locked(event)
+
+    def _emit_transport_locked(self, status, message="", detail=""):
+        self.transport = {"status": status, "message": message,
+                          "detail": detail or ""}
+        self._broadcast_locked({
+            "type": "transport",
+            "status": status,
+            "message": message,
+            "detail": detail or "",
+        })
+
+    # -- lifecycle ---------------------------------------------------------
+
+    def start(self, timeout=12.0):
+        with self.lock:
+            self._starting = True
+            self._start_exit = None
+            self._exited_event.clear()
+            self._ready_event.clear()
+        try:
+            spec = self.manager.spawn_spec_for(self)
+            connection = ProtocolConnection(spec, self._handle_event,
+                                            self._handle_exit)
+            connection.start()
+        except Exception as exc:
+            with self.lock:
+                self._starting = False
+                self.connected = False
+                self._emit_transport_locked("error", str(exc))
+                self.start_error = str(exc)
+            raise ChatError(str(exc)) from exc
+        with self.lock:
+            self.connection = connection
+            self._broadcast_locked({
+                "type": "transport",
+                "status": "connecting",
+                "message": "Starting mini-code\u2026",
+                "detail": "",
+            })
+        deadline = time.time() + max(float(timeout or 0), 0.1)
+        while time.time() < deadline:
+            if self._ready_event.wait(0.1):
+                break
+            if self._exited_event.is_set():
+                break
+        with self.lock:
+            self._starting = False
+            if self._ready_event.is_set():
+                return True
+            if self._exited_event.is_set():
+                detail = self.start_error or self.transport.get("detail") or ""
+                self.closed = True
+                try:
+                    connection.close(graceful=False)
+                except Exception:
+                    pass
+                message = "mini-code exited before starting"
+                if detail:
+                    message += f": {detail}"
+                self._emit_transport_locked("error", message, detail)
+                raise ChatError(message)
+        # Still running but slow (for example SSH handshake): let SSE deliver
+        # the ready event when it arrives.
+        return True
+
+    def _handle_exit(self, code, stderr_tail):
+        if stderr_tail:
+            for line in stderr_tail.splitlines()[-12:]:
+                if line.strip():
+                    self.logs.append({"level": "stderr",
+                                      "message": line.strip()})
+        with self.lock:
+            self.connected = False
+            self._fail_waiters_locked("connection lost")
+            if self._starting:
+                self.start_error = stderr_tail.strip()[-500:] if stderr_tail else (
+                    f"process exited with code {code}")
+                self._exited_event.set()
+                return
+            if self.closed:
+                self._emit_transport_locked("closed", "Session closed.")
+                return
+            if self._reconnecting:
+                if stderr_tail.strip():
+                    self.transport["detail"] = stderr_tail.strip()[-500:]
+                self._attempt_lost.set()
+                return
+            if self._saw_shutdown and code in (0, None):
+                self._emit_transport_locked("closed", "Session ended.")
+                return
+            detail = stderr_tail.strip()[-500:] if stderr_tail else ""
+            if code not in (0, None):
+                detail = (detail + f" (exit {code})").strip()
+            self._begin_reconnect_locked(detail)
+
+    def _begin_reconnect_locked(self, detail=""):
+        if self._reconnecting or self.closed:
+            return
+        self._reconnecting = True
+        self._reconnect_generation += 1
+        generation = self._reconnect_generation
+        self._attempt_lost.clear()
+        self._emit_transport_locked(
+            "reconnecting",
+            "Connection lost; reconnecting\u2026",
+            detail,
+        )
+        thread = threading.Thread(
+            target=self._reconnect_loop, args=(generation,),
+            name=f"superagent-reconnect-{self.id[:6]}", daemon=True)
+        thread.start()
+
+    def _reconnect_loop(self, generation):
+        delays = [0.4, 0.8, 1.5, 3.0, 5.0, 8.0]
+        last_error = self.transport.get("detail") or ""
+        for attempt in range(1, len(delays) + 1):
+            if self.closed or generation != self._reconnect_generation:
+                return
+            with self.lock:
+                if self.closed:
+                    return
+                self._ready_event.clear()
+                self._attempt_lost.clear()
+                self._emit_transport_locked(
+                    "reconnecting",
+                    f"Reconnecting (attempt {attempt}/{len(delays)})\u2026",
+                    last_error,
+                )
+            connection = None
+            try:
+                spec = self.manager.spawn_spec_for(self, reconnect=True)
+                connection = ProtocolConnection(
+                    spec, self._handle_event, self._handle_exit)
+                connection.start()
+                with self.lock:
+                    if self.closed or generation != self._reconnect_generation:
+                        try:
+                            connection.close(graceful=False)
+                        except Exception:
+                            pass
+                        return
+                    self.connection = connection
+                deadline = time.time() + 14.0
+                ready = False
+                while time.time() < deadline:
+                    if self.closed:
+                        return
+                    if self._ready_event.wait(0.15):
+                        ready = True
+                        break
+                    if self._attempt_lost.is_set():
+                        break
+                    if connection is not None and not connection.is_running():
+                        break
+                if ready:
+                    with self.lock:
+                        if generation == self._reconnect_generation:
+                            self._reconnecting = False
+                    return
+                if connection is not None and connection.is_running():
+                    try:
+                        connection.close(graceful=False)
+                    except Exception:
+                        pass
+                last_error = (connection.stderr_tail().strip()[-400:]
+                              if connection is not None else "") or last_error
+            except Exception as exc:  # noqa: BLE001
+                last_error = str(exc)
+                if connection is not None:
+                    try:
+                        connection.close(graceful=False)
+                    except Exception:
+                        pass
+            # Wait before the next attempt, waking on close.
+            delay = delays[attempt - 1]
+            end = time.time() + delay
+            while time.time() < end:
+                if self.closed or generation != self._reconnect_generation:
+                    return
+                time.sleep(0.1)
+        with self.lock:
+            if generation != self._reconnect_generation:
+                return
+            self._reconnecting = False
+            self.connected = False
+            self._emit_transport_locked(
+                "disconnected",
+                "Could not reconnect to mini-code.",
+                last_error,
+            )
+
+    def reconnect_now(self):
+        with self.lock:
+            if self.closed:
+                raise ChatError("chat is closed")
+            if self.connected:
+                return
+            self._reconnect_generation += 1
+            self._reconnecting = True
+            generation = self._reconnect_generation
+            self._attempt_lost.clear()
+            self._emit_transport_locked(
+                "reconnecting", "Reconnecting\u2026",
+                self.transport.get("detail") or "")
+        threading.Thread(
+            target=self._reconnect_loop, args=(generation,),
+            name=f"superagent-reconnect-{self.id[:6]}", daemon=True).start()
+
+    def close(self):
+        with self.lock:
+            if self.closed:
+                return
+            self.closed = True
+            self._reconnect_generation += 1
+            self._reconnecting = False
+            connection = self.connection
+            self.connection = None
+            self.connected = False
+            self._fail_waiters_locked("chat closed")
+            self._emit_transport_locked("closed", "Session closed.")
+        if connection is not None:
+            try:
+                if connection.is_running():
+                    connection.command("quit", command_id="close")
+            except Exception:
+                pass
+            connection.close(graceful=True)
+
+    # -- requests to mini-code --------------------------------------------
+
+    def _fail_waiters_locked(self, reason):
+        for future in list(self.waiters.values()):
+            if not future.done():
+                future.set_exception(ChatError(reason))
+        self.waiters.clear()
+
+    def _connection_locked(self):
+        if self.closed:
+            raise ChatError("chat is closed")
+        connection = self.connection
+        if connection is None or not connection.is_running():
+            raise ChatError("not connected to mini-code")
+        return connection
+
+    def send_prompt(self, text):
+        if not isinstance(text, str):
+            raise ChatError("prompt must be text")
+        with self.lock:
+            connection = self._connection_locked()
+            message_id = uuid.uuid4().hex[:12]
+            try:
+                connection.prompt(text, message_id=message_id)
+            except TransportError as exc:
+                raise ChatError(str(exc)) from exc
+            return {"id": message_id}
+
+    def send_cancel(self):
+        with self.lock:
+            connection = self._connection_locked()
+            pending_ids = list(self.pending.keys())
+            self.pending.clear()
+            try:
+                connection.cancel()
+            except TransportError as exc:
+                raise ChatError(str(exc)) from exc
+            for request_id in pending_ids:
+                self._broadcast_locked({"type": "request.resolved",
+                                        "id": request_id})
+            return {"ok": True}
+
+    def respond(self, request_id, value):
+        if not request_id:
+            raise ChatError("request_id is required")
+        with self.lock:
+            connection = self._connection_locked()
+            pending = self.pending.pop(request_id, None)
+            try:
+                connection.respond(request_id, value)
+            except TransportError as exc:
+                raise ChatError(str(exc)) from exc
+            if pending is not None:
+                self._broadcast_locked({"type": "request.resolved",
+                                        "id": request_id})
+            return {"ok": True}
+
+    def command(self, command, timeout=25.0, **fields):
+        with self.lock:
+            connection = self._connection_locked()
+            command_id = uuid.uuid4().hex[:12]
+            future = concurrent.futures.Future()
+            self.waiters[command_id] = future
+            try:
+                connection.command(command, command_id=command_id, **fields)
+            except TransportError as exc:
+                self.waiters.pop(command_id, None)
+                raise ChatError(str(exc)) from exc
+        try:
+            result = future.result(timeout=timeout)
+        except concurrent.futures.TimeoutError as exc:
+            with self.lock:
+                self.waiters.pop(command_id, None)
+            raise ChatError(f"command {command!r} timed out") from exc
+        if not isinstance(result, dict):
+            raise ChatError(f"command {command!r} returned no result")
+        if result.get("ok") is False:
+            raise ChatError(result.get("error") or f"command {command!r} failed")
+        return result
+
+    def refresh_state(self):
+        result = self.command("state")
+        state = result.get("state")
+        if isinstance(state, dict):
+            with self.lock:
+                self.state = copy.deepcopy(state)
+                self._broadcast_locked({"type": "state", "state": state})
+            return state
+        with self.lock:
+            return copy.deepcopy(self.state)
+
+    def get_settings(self):
+        result = self.command("settings.list")
+        return result.get("settings", [])
+
+    def set_settings(self, changes):
+        if not isinstance(changes, dict) or not changes:
+            raise ChatError("no changes provided")
+        result = self.command("settings.set", changes=changes)
+        with self.lock:
+            return {"ok": True, "state": copy.deepcopy(self.state)}
+
+    # -- protocol event handling ------------------------------------------
+
+    def _handle_event(self, event):
+        mtype = event.get("type")
+        with self.lock:
+            if mtype == "ready":
+                self._handle_ready_locked(event)
+            elif mtype == "user.message":
+                content = event.get("content") or ""
+                if content:
+                    self.transcript.append(self._entry_message("user", content))
+                    self._update_title_locked()
+                self._broadcast_locked(event)
+            elif mtype == "turn.start":
+                self.busy = True
+                self.status = None
+                self.streaming = {"active": False, "content": "",
+                                  "reasoning": ""}
+                self._broadcast_locked(event)
+            elif mtype == "assistant.delta":
+                text = event.get("text") or ""
+                if text:
+                    self.streaming["active"] = True
+                    self.streaming["content"] = (
+                        self.streaming.get("content", "") + text)
+                self._broadcast_locked(event)
+            elif mtype == "reasoning.delta":
+                text = event.get("text") or ""
+                if text:
+                    self.streaming["active"] = True
+                    self.streaming["reasoning"] = (
+                        self.streaming.get("reasoning", "") + text)
+                self._broadcast_locked(event)
+            elif mtype == "assistant.message":
+                content = event.get("content") or ""
+                reasoning = self.streaming.get("reasoning") or None
+                if content.strip() or reasoning:
+                    if not content.strip() and reasoning:
+                        # Reasoning-only step: keep it collapsible, content empty.
+                        pass
+                    entry = self._entry_message(
+                        "assistant", content, reasoning=reasoning)
+                    self.transcript.append(entry)
+                self.streaming = {"active": False, "content": "",
+                                  "reasoning": ""}
+                self.status = None
+                self._broadcast_locked(event)
+            elif mtype == "tool.start":
+                call_id = event.get("call_id") or self._new_entry_id()
+                entry = self._entry_tool(
+                    call_id, event.get("name"), event.get("params") or {})
+                self.transcript.append(entry)
+                self._tool_entries[call_id] = entry
+                self._broadcast_locked(event)
+            elif mtype == "tool.end":
+                call_id = event.get("call_id") or ""
+                entry = self._tool_entries.get(call_id)
+                result = event.get("result")
+                if result is None:
+                    result = ""
+                if entry is None:
+                    entry = self._entry_tool(
+                        call_id, event.get("name"), event.get("params") or {})
+                    self.transcript.append(entry)
+                    self._tool_entries[call_id] = entry
+                if event.get("cancelled"):
+                    status = "cancelled"
+                elif event.get("ok"):
+                    status = "ok"
+                else:
+                    status = "error"
+                entry["status"] = status
+                entry["result"] = str(result)
+                entry["duration"] = event.get("duration")
+                self._broadcast_locked(event)
+            elif mtype == "permission.request":
+                request = dict(event)
+                request["kind"] = "permission"
+                self.pending[request["id"]] = request
+                self._broadcast_locked(event)
+            elif mtype == "choice.request":
+                request = dict(event)
+                request["kind"] = "choice"
+                self.pending[request["id"]] = request
+                self._broadcast_locked(event)
+            elif mtype == "input.request":
+                request = dict(event)
+                request["kind"] = "input"
+                self.pending[request["id"]] = request
+                self._broadcast_locked(event)
+            elif mtype == "status":
+                self.status = {
+                    "kind": event.get("kind"),
+                    "active": bool(event.get("active")),
+                    "message": event.get("message") or "",
+                    "tool": event.get("tool"),
+                }
+                self._broadcast_locked(event)
+            elif mtype == "note":
+                message = str(event.get("message") or "")
+                level = event.get("level") or "info"
+                noisy = any(message.startswith(p)
+                            for p in _NOISY_INFO_PREFIXES)
+                if not (noisy and level == "info"):
+                    self.logs.append({"level": level, "message": message})
+                if level in ("warn", "error", "ok") and not noisy:
+                    self.transcript.append(self._entry_notice(level, message))
+                self._broadcast_locked(event)
+            elif mtype == "panel":
+                self.transcript.append(self._entry_panel(
+                    event.get("panel"), event.get("title"),
+                    event.get("lines")))
+                self._broadcast_locked(event)
+            elif mtype == "usage":
+                self.last_usage = {
+                    "usage": copy.deepcopy(event.get("usage") or {}),
+                    "llm_calls": event.get("llm_calls"),
+                }
+                self._broadcast_locked(event)
+            elif mtype == "state":
+                state = event.get("state")
+                if isinstance(state, dict):
+                    self.state = copy.deepcopy(state)
+                    if "busy" in state:
+                        self.busy = bool(state.get("busy"))
+                self._broadcast_locked(event)
+            elif mtype == "turn.end":
+                cancelled = bool(event.get("cancelled"))
+                if self.streaming.get("content") or self.streaming.get("reasoning"):
+                    entry = self._entry_message(
+                        "assistant",
+                        self.streaming.get("content") or "",
+                        reasoning=self.streaming.get("reasoning") or None,
+                        interrupted=True)
+                    self.transcript.append(entry)
+                self.streaming = {"active": False, "content": "",
+                                  "reasoning": ""}
+                self.busy = False
+                self.status = None
+                if self.pending:
+                    self.pending.clear()
+                self._broadcast_locked(event)
+            elif mtype == "result":
+                command_id = event.get("id")
+                future = self.waiters.pop(command_id, None)
+                if future is not None and not future.done():
+                    future.set_result(event)
+            elif mtype in ("ack", "pong", "farewell"):
+                # Acknowledgements and the farewell summary are not needed by
+                # the live transcript; keep shutdown for connection lifecycle.
+                if mtype == "farewell":
+                    self.logs.append({"level": "info",
+                                      "message": "Session finished."})
+            elif mtype == "shutdown":
+                self._saw_shutdown = True
+                self._broadcast_locked(event)
+            elif mtype == "error":
+                message = str(event.get("message") or "protocol error")
+                self.transcript.append(self._entry_notice("error", message))
+                self._broadcast_locked(event)
+            elif mtype in ("history.list", "history.detail", "tool.detail"):
+                self._broadcast_locked(event)
+            else:
+                self._broadcast_locked(event)
+
+    def _handle_ready_locked(self, event):
+        self.connected = True
+        self._reconnecting = False
+        self._version = event.get("version")
+        self.mini_session_id = event.get("session_id") or self.mini_session_id
+        state = event.get("state")
+        if isinstance(state, dict):
+            self.state = copy.deepcopy(state)
+            self.busy = bool(state.get("busy"))
+        else:
+            self.busy = False
+        raw = event.get("transcript") or []
+        self.transcript = self._convert_transcript_locked(raw)
+        self._update_title_locked()
+        self.streaming = {"active": False, "content": "", "reasoning": ""}
+        self.status = None
+        self.pending = {}
+        self._saw_shutdown = False
+        self.transport = {"status": "connected", "message": "", "detail": ""}
+        self._ready_event.set()
+        # Broadcast a ready event containing the canonical snapshot pieces so
+        # the UI can replace its local transcript atomically.
+        self._broadcast_locked({
+            "type": "ready",
+            "session_id": self.mini_session_id,
+            "version": self._version,
+            "restored": bool(event.get("restored")),
+            "state": copy.deepcopy(self.state),
+            "transcript": list(self.transcript),
+            "busy": self.busy,
+            "transport": dict(self.transport),
+            "title": self.title or "New session",
+        })
+        # Notify manager so sidebars refresh session lists.
+        self.manager.chat_updated(self)
+
+
+class Manager:
+    """Owns config, hosts and live chats for one SuperAgent server process."""
+
+    def __init__(self, config=None):
+        self._lock = threading.RLock()
+        self.config = config if config is not None else config_mod.load_config()
+        self.chats = {}
+        self._hosts_mod = hosts_mod
+
+    # -- config / hosts ----------------------------------------------------
+
+    def save_config(self):
+        with self._lock:
+            config_mod.save_config(self.config)
+
+    def hosts_public(self):
+        with self._lock:
+            return [config_mod.public_host(host)
+                    for host in self.config.get("hosts", [])]
+
+    def get_host(self, host_id):
+        with self._lock:
+            host = config_mod.find_host(self.config, host_id)
+        if host is None:
+            raise NotFoundError(f"unknown host {host_id!r}")
+        return copy.deepcopy(host)
+
+    def upsert_host(self, payload):
+        if not isinstance(payload, dict):
+            raise ChatError("host payload must be an object")
+        with self._lock:
+            hosts = self.config.setdefault("hosts", [])
+            existing = None
+            requested_id = str(payload.get("id") or "").strip()
+            if requested_id:
+                existing = next((h for h in hosts if h["id"] == requested_id),
+                                None)
+            kind = str(payload.get("kind")
+                       or (existing.get("kind") if existing else "local")).lower()
+            if kind not in ("local", "ssh"):
+                raise ChatError("kind must be 'local' or 'ssh'")
+            if existing is None:
+                base_name = str(payload.get("name") or requested_id
+                                or payload.get("ssh_target") or "host")
+                slug = re.sub(r"[^a-z0-9]+", "-",
+                              base_name.lower()).strip("-") or "host"
+                host_id = requested_id or slug
+                if any(h["id"] == host_id for h in hosts):
+                    host_id = f"{host_id}-{len(hosts) + 1}"
+                raw = {"id": host_id, "kind": kind}
+                hosts.append(raw)
+                existing = raw
+            merged = dict(existing)
+            for key in ("name", "workdir", "python", "mini_code_command",
+                        "mini_code_source", "extra_args", "ssh_target",
+                        "identity_file", "ssh_options", "remote_zipapp",
+                        "remote_working_dir"):
+                if key in payload:
+                    merged[key] = str(payload.get(key) or "")
+            if "port" in payload:
+                port = payload.get("port")
+                merged["port"] = int(port) if str(port or "").strip() else None
+            if not str(merged.get("kind")) in ("local", "ssh"):
+                merged["kind"] = kind
+            merged["kind"] = kind
+            if payload.get("environment") is not None and isinstance(
+                    payload.get("environment"), dict):
+                merged["environment"] = {
+                    str(k): str(v) for k, v in payload["environment"].items()
+                    if str(k).strip()
+                }
+            merged.setdefault("environment", {})
+            for key in ("workdir", "python", "mini_code_command",
+                        "mini_code_source", "extra_args", "ssh_target",
+                        "identity_file", "ssh_options"):
+                merged[key] = str(merged.get(key) or "")
+            if kind == "ssh" and not merged["ssh_target"].strip():
+                raise ChatError("SSH host requires a target (user@host or alias)")
+            if kind == "ssh":
+                merged["remote_zipapp"] = (
+                    str(merged.get("remote_zipapp") or "").strip()
+                    or config_mod.DEFAULT_REMOTE_ZIPAPP)
+            merged["name"] = (str(merged.get("name") or "").strip()
+                              or merged.get("ssh_target")
+                              or merged["id"])
+            # Replace the raw dict in the list so it holds the merged host.
+            index = hosts.index(existing)
+            hosts[index] = merged
+            self.config["last_host"] = merged["id"]
+            config_mod.save_config(self.config)
+        hosts_mod.clear_remote_cache()
+        return config_mod.public_host(merged)
+
+    def delete_host(self, host_id):
+        with self._lock:
+            if host_id == "local":
+                raise ChatError("the default local host cannot be deleted")
+            host = config_mod.find_host(self.config, host_id)
+            if host is None:
+                raise NotFoundError(f"unknown host {host_id!r}")
+            self.config["hosts"] = [h for h in self.config["hosts"]
+                                    if h["id"] != host_id]
+            if self.config.get("last_host") == host_id:
+                self.config["last_host"] = self.config["hosts"][0]["id"]
+            config_mod.save_config(self.config)
+        for chat in list(self.chats.values()):
+            if chat.host_id == host_id:
+                self.close_chat(chat.id)
+        hosts_mod.clear_remote_cache()
+
+    def test_host(self, host_id):
+        host = self.get_host(host_id)
+        return hosts_mod.probe_host(host, self.config)
+
+    def install_host(self, host_id):
+        host = self.get_host(host_id)
+        return hosts_mod.install_remote_zipapp(host, self.config)
+
+    def list_sessions(self, host_id, workdir=None):
+        host = self.get_host(host_id)
+        sessions = hosts_mod.list_host_sessions(host, self.config,
+                                                workdir=workdir)
+        if workdir:
+            with self._lock:
+                config_mod.remember_workdir(self.config, workdir)
+                config_mod.save_config(self.config)
+        return sessions
+
+    def remember_workdir(self, workdir):
+        if not str(workdir or "").strip():
+            return
+        with self._lock:
+            config_mod.remember_workdir(self.config, workdir)
+            config_mod.save_config(self.config)
+
+    def set_last_host(self, host_id):
+        with self._lock:
+            if config_mod.find_host(self.config, host_id) is None:
+                raise NotFoundError(f"unknown host {host_id!r}")
+            self.config["last_host"] = host_id
+            config_mod.save_config(self.config)
+
+    # -- chat lifecycle ----------------------------------------------------
+
+    def spawn_spec_for(self, chat, reconnect=False):
+        host = self.get_host(chat.host_id)
+        resume = None
+        if reconnect:
+            resume = chat.mini_session_id or chat.resume_session
+        else:
+            resume = chat.resume_session
+        options = copy.deepcopy(chat.options)
+        return hosts_mod.spawn_spec(
+            host, self.config, workdir=chat.workdir,
+            resume_session=resume, options=options)
+
+    def open_chat(self, payload):
+        if not isinstance(payload, dict):
+            raise ChatError("chat payload must be an object")
+        host_id = str(payload.get("host_id")
+                      or self.config.get("last_host") or "local")
+        host = self.get_host(host_id)
+        workdir = str(payload.get("workdir")
+                      or host.get("workdir")
+                      or host.get("remote_working_dir") or "").strip()
+        if not workdir:
+            if host.get("kind") == "ssh":
+                workdir = "~"
+            else:
+                workdir = os.path.expanduser("~")
+        if host.get("kind") == "local":
+            workdir = os.path.abspath(os.path.expanduser(workdir))
+        options = payload.get("options")
+        if not isinstance(options, dict):
+            options = {}
+        allowed_bool = ("ask_permission", "sudo", "enable_shell", "plan",
+                        "enable_subagents", "background",
+                        "dynamic_todo_tracking", "auto_mode", "scratchpad",
+                        "skills", "strict_verify", "allow_nudge")
+        cleaned = {key: bool(options.get(key)) for key in allowed_bool
+                   if key in options}
+        for key in ("plan_strategy", "compaction_strategy", "model", "url",
+                    "api_key", "extra_args"):
+            if options.get(key):
+                cleaned[key] = str(options[key])
+        if options.get("max_tokens") not in (None, ""):
+            cleaned["max_tokens"] = options.get("max_tokens")
+        resume = str(payload.get("resume_session_id")
+                     or payload.get("session_id") or "").strip() or None
+        chat_id = uuid.uuid4().hex[:16]
+        chat = Chat(self, chat_id, host_id, workdir, cleaned,
+                    resume_session=resume)
+        with self._lock:
+            self.chats[chat_id] = chat
+            self.config["last_host"] = host_id
+            config_mod.remember_workdir(self.config, workdir)
+            config_mod.save_config(self.config)
+        try:
+            chat.start(timeout=float(payload.get("ready_timeout", 12.0)))
+        except Exception:
+            with self._lock:
+                self.chats.pop(chat_id, None)
+            if chat.mini_session_id:
+                # Restoring may have failed cleanly inside mini-code; the chat
+                # itself is gone, report the error.
+                pass
+            raise
+        return chat.snapshot()
+
+    def get_chat(self, chat_id):
+        with self._lock:
+            chat = self.chats.get(chat_id)
+        if chat is None:
+            raise NotFoundError(f"unknown chat {chat_id!r}")
+        return chat
+
+    def close_chat(self, chat_id):
+        with self._lock:
+            chat = self.chats.pop(chat_id, None)
+        if chat is None:
+            raise NotFoundError(f"unknown chat {chat_id!r}")
+        chat.close()
+        return {"ok": True}
+
+    def close_all(self):
+        with self._lock:
+            chats = list(self.chats.values())
+            self.chats.clear()
+        for chat in chats:
+            try:
+                chat.close()
+            except Exception:
+                pass
+
+    def chat_updated(self, chat):
+        # Hook for future server-push sidebars. The UI polls /api/state or
+        # refreshes the session rail after turns; nothing to do here.
+        return None
+
+    # -- state -------------------------------------------------------------
+
+    def state(self):
+        with self._lock:
+            chats = [chat.summary() for chat in self.chats.values()]
+            hosts = [config_mod.public_host(h)
+                     for h in self.config.get("hosts", [])]
+            last_host = self.config.get("last_host")
+            recent = list(self.config.get("recent_workdirs", []))
+        return {
+            "app": "SuperAgent",
+            "version": __version__,
+            "hosts": hosts,
+            "last_host": last_host,
+            "recent_workdirs": recent,
+            "chats": chats,
+        }

@@ -1,0 +1,2077 @@
+/* SuperAgent frontend — vanilla ES module, zero dependencies. */
+
+const TOKEN = new URLSearchParams(location.search).get("token") || "";
+
+// ---------------------------------------------------------------------------
+// tiny helpers
+// ---------------------------------------------------------------------------
+
+const $ = (sel, root = document) => root.querySelector(sel);
+const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
+
+function escapeHtml(value) {
+  return String(value == null ? "" : value)
+    .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+}
+
+function uid(prefix = "l") {
+  return `${prefix}${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
+}
+
+function collapse(value, limit = 90) {
+  const one = String(value == null ? "" : value).replace(/\s+/g, " ").trim();
+  return one.length > limit ? one.slice(0, limit - 1) + "…" : one;
+}
+
+function formatRelative(ts) {
+  if (!ts) return "";
+  const diff = Math.max(0, Date.now() / 1000 - Number(ts));
+  if (diff < 60) return "just now";
+  if (diff < 3600) return `${Math.floor(diff / 60)}m ago`;
+  if (diff < 86400) return `${Math.floor(diff / 3600)}h ago`;
+  if (diff < 7 * 86400) return `${Math.floor(diff / 86400)}d ago`;
+  return new Date(Number(ts) * 1000).toLocaleDateString();
+}
+
+function formatNumber(n) {
+  const value = Number(n || 0);
+  return value.toLocaleString("en-US");
+}
+
+function percentLabel(fraction) {
+  const pct = Math.min(1, Math.max(0, Number(fraction || 0))) * 100;
+  if (pct === 0) return "0%";
+  if (pct < 1) return "<1%";
+  return `${Math.round(pct)}%`;
+}
+
+function formatDuration(seconds) {
+  const value = Number(seconds || 0);
+  return value < 10 ? `${value.toFixed(1)}s` : `${Math.round(value)}s`;
+}
+
+// ---------------------------------------------------------------------------
+// markdown renderer (escaped, minimal, dependency-free)
+// ---------------------------------------------------------------------------
+
+function renderCodeBlock(lang, code) {
+  const label = lang ? `<span class="code-lang">${escapeHtml(lang)}</span>` : "";
+  return `<div class="md-code"><pre>${label}<button class="copy-code" type="button" title="Copy code">copy</button><code>${escapeHtml(code)}</code></pre></div>`;
+}
+
+function renderInline(source) {
+  const codes = [];
+  let text = escapeHtml(source);
+  text = text.replace(/`([^`\n]+)`/g, (_, code) => {
+    codes.push(code);
+    return `\u0001IC${codes.length - 1}\u0001`;
+  });
+  text = text.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+  text = text.replace(/(^|[^*])\*([^*\n]+)\*/g, "$1<em>$2</em>");
+  text = text.replace(/~~([^~]+)~~/g, "<del>$1</del>");
+  text = text.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g,
+    '<a href="$2" rel="noreferrer">$1</a>');
+  text = text.replace(/(^|[\s(])(https?:\/\/[^\s<)]+)/g,
+    '$1<a href="$2" rel="noreferrer">$2</a>');
+  text = text.replace(/\u0001IC(\d+)\u0001/g, (_, i) => `<code>${codes[Number(i)]}</code>`);
+  return text;
+}
+
+function renderMarkdown(source) {
+  if (!source) return "";
+  let text = String(source).replace(/\r\n?/g, "\n");
+  const blocks = [];
+  text = text.replace(/```([\w+.-]*)\n([\s\S]*?)```/g, (_, lang, code) => {
+    blocks.push({ lang, code });
+    return `\u0000CODE${blocks.length - 1}\u0000`;
+  });
+  // Unterminated fence: treat the remainder as code so it still reads well.
+  text = text.replace(/```([\w+.-]*)\n([\s\S]*)$/, (_, lang, code) => {
+    blocks.push({ lang, code });
+    return `\u0000CODE${blocks.length - 1}\u0000`;
+  });
+  const lines = text.split("\n");
+  const html = [];
+  let list = null;
+  let para = [];
+  const flushPara = () => {
+    if (para.length) {
+      html.push(`<p>${para.map(renderInline).join("<br>")}</p>`);
+      para = [];
+    }
+  };
+  const closeList = () => {
+    if (list) { html.push(`</${list}>`); list = null; }
+  };
+  for (const line of lines) {
+    const codeMatch = line.match(/^\u0000CODE(\d+)\u0000$/);
+    if (codeMatch) {
+      flushPara(); closeList();
+      const block = blocks[Number(codeMatch[1])];
+      html.push(renderCodeBlock(block.lang, block.code.replace(/\n$/, "")));
+      continue;
+    }
+    if (/^\s*$/.test(line)) { flushPara(); closeList(); continue; }
+    const heading = line.match(/^(#{1,4})\s+(.*)$/);
+    if (heading) {
+      flushPara(); closeList();
+      const level = heading[1].length;
+      html.push(`<h${level}>${renderInline(heading[2])}</h${level}>`);
+      continue;
+    }
+    if (/^\s*(---+|\*\*\*+|___+)\s*$/.test(line)) {
+      flushPara(); closeList(); html.push("<hr>"); continue;
+    }
+    if (/^\s*>\s?/.test(line)) {
+      flushPara(); closeList();
+      html.push(`<blockquote>${renderInline(line.replace(/^\s*>\s?/, ""))}</blockquote>`);
+      continue;
+    }
+    const bullet = line.match(/^\s*[-*+]\s+(.*)$/);
+    if (bullet) {
+      flushPara();
+      if (list !== "ul") { closeList(); html.push("<ul>"); list = "ul"; }
+      html.push(`<li>${renderInline(bullet[1])}</li>`);
+      continue;
+    }
+    const numbered = line.match(/^\s*\d+[.)]\s+(.*)$/);
+    if (numbered) {
+      flushPara();
+      if (list !== "ol") { closeList(); html.push("<ol>"); list = "ol"; }
+      html.push(`<li>${renderInline(numbered[1])}</li>`);
+      continue;
+    }
+    if (list) closeList();
+    para.push(line);
+  }
+  flushPara(); closeList();
+  return html.join("");
+}
+
+// ---------------------------------------------------------------------------
+// API
+// ---------------------------------------------------------------------------
+
+class ApiError extends Error {
+  constructor(message, status) { super(message); this.status = status; }
+}
+
+const api = {
+  async request(path, { method = "GET", body, signal } = {}) {
+    const headers = { "X-SuperAgent-Token": TOKEN };
+    if (body !== undefined) headers["Content-Type"] = "application/json";
+    let res;
+    try {
+      res = await fetch(path, {
+        method, headers, signal,
+        body: body !== undefined ? JSON.stringify(body) : undefined,
+      });
+    } catch (err) {
+      if (err && err.name === "AbortError") throw err;
+      throw new ApiError(err.message || "network error", 0);
+    }
+    const text = await res.text();
+    let data = {};
+    try { data = text ? JSON.parse(text) : {}; }
+    catch { data = { error: text || res.statusText }; }
+    if (!res.ok) throw new ApiError(data.error || `${res.status} ${res.statusText}`, res.status);
+    return data;
+  },
+  state: () => api.request("/api/state"),
+  preferences: (payload) => api.request("/api/preferences", { method: "POST", body: payload }),
+  hosts: () => api.request("/api/hosts"),
+  upsertHost: (payload) => api.request("/api/hosts", { method: "POST", body: payload }),
+  deleteHost: (id) => api.request(`/api/hosts/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  testHost: (id) => api.request(`/api/hosts/${encodeURIComponent(id)}/test`, { method: "POST", body: {} }),
+  installHost: (id) => api.request(`/api/hosts/${encodeURIComponent(id)}/install`, { method: "POST", body: {} }),
+  sessions: (hostId) => api.request(`/api/hosts/${encodeURIComponent(hostId)}/sessions`),
+  chat: (id) => api.request(`/api/chats/${encodeURIComponent(id)}`),
+  openChat: (payload) => api.request("/api/chats", { method: "POST", body: payload }),
+  closeChat: (id) => api.request(`/api/chats/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  prompt: (id, text) => api.request(`/api/chats/${encodeURIComponent(id)}/prompt`, { method: "POST", body: { text } }),
+  cancel: (id) => api.request(`/api/chats/${encodeURIComponent(id)}/cancel`, { method: "POST", body: {} }),
+  respond: (id, requestId, value) => api.request(`/api/chats/${encodeURIComponent(id)}/respond`, {
+    method: "POST", body: { request_id: requestId, value },
+  }),
+  command: (id, command, fields = {}) => api.request(`/api/chats/${encodeURIComponent(id)}/command`, {
+    method: "POST", body: { command, ...fields },
+  }),
+  settings: (id) => api.request(`/api/chats/${encodeURIComponent(id)}/settings`),
+  setSettings: (id, changes) => api.request(`/api/chats/${encodeURIComponent(id)}/settings`, {
+    method: "POST", body: { changes },
+  }),
+  refresh: (id) => api.request(`/api/chats/${encodeURIComponent(id)}/refresh`, {
+    method: "POST", body: {},
+  }),
+  reconnect: (id) => api.request(`/api/chats/${encodeURIComponent(id)}/reconnect`, {
+    method: "POST", body: {},
+  }),
+};
+
+// ---------------------------------------------------------------------------
+// app state
+// ---------------------------------------------------------------------------
+
+const SLASH_COMMANDS = [
+  ["/help", "show available commands"],
+  ["/plan", "show current goal and plan"],
+  ["/todo", "show the dynamic todo list"],
+  ["/context", "show context window usage"],
+  ["/background", "show background tasks"],
+  ["/history", "list recorded conversation turns"],
+  ["/reset", "rewind the conversation"],
+  ["/settings", "show session settings"],
+  ["/image", "stage an image for the next message"],
+  ["/quit", "save and end the session"],
+];
+
+const store = {
+  state: { hosts: [], last_host: "local", recent_workdirs: [], chats: [] },
+  activeHostId: null,
+  sessions: [],
+  sessionsLoading: false,
+  sessionsError: "",
+  chatId: null,
+  chat: null,
+  eventSource: null,
+  sseConnected: false,
+  sseDown: false,
+  drawerOpen: false,
+  drawerTab: "overview",
+  theme: localStorage.getItem("sa.theme") || "auto",
+  stickBottom: true,
+  openTools: new Set(),
+  pendingDraft: null,
+  refreshTimer: null,
+  modal: null,
+  modalState: null,
+};
+
+const els = {};
+
+function cacheEls() {
+  for (const id of [
+    "app", "sidebar", "sidebar-close", "sidebar-open", "sidebar-scrim",
+    "new-chat-btn", "host-select", "hosts-btn", "refresh-sessions",
+    "sessions-list", "settings-btn", "app-version", "chat-title", "chat-meta",
+    "context-meter", "context-fill", "context-percent", "drawer-toggle",
+    "theme-toggle", "transport-banner", "transcript", "composer",
+    "composer-input", "composer-status", "queue-btn", "stop-btn", "send-btn",
+    "pending-host", "drawer", "drawer-tabs", "drawer-refresh", "drawer-close",
+    "drawer-body", "modal-backdrop", "modal", "toast-stack",
+  ]) {
+    els[id] = document.getElementById(id);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// toasts
+// ---------------------------------------------------------------------------
+
+function toast(message, type = "") {
+  if (!els["toast-stack"]) return;
+  const node = document.createElement("div");
+  node.className = `toast ${type}`;
+  node.textContent = message;
+  els["toast-stack"].appendChild(node);
+  setTimeout(() => {
+    node.style.opacity = "0";
+    node.style.transition = "opacity 200ms ease";
+    setTimeout(() => node.remove(), 220);
+  }, 3600);
+}
+
+// ---------------------------------------------------------------------------
+// theme
+// ---------------------------------------------------------------------------
+
+function applyTheme() {
+  if (store.theme === "auto") document.documentElement.removeAttribute("data-theme");
+  else document.documentElement.setAttribute("data-theme", store.theme);
+  const btn = els["theme-toggle"];
+  if (btn) btn.textContent = store.theme === "dark" ? "☾" : (store.theme === "light" ? "☀" : "◐");
+}
+
+function cycleTheme() {
+  store.theme = store.theme === "auto" ? "light" : (store.theme === "light" ? "dark" : "auto");
+  localStorage.setItem("sa.theme", store.theme);
+  applyTheme();
+}
+
+// ---------------------------------------------------------------------------
+// host / session sidebar
+// ---------------------------------------------------------------------------
+
+function hosts() { return store.state.hosts || []; }
+function hostById(id) { return hosts().find((h) => h.id === id) || null; }
+function activeHost() { return hostById(store.activeHostId) || hosts()[0] || null; }
+
+function renderHostSelect() {
+  const select = els["host-select"];
+  const current = store.activeHostId;
+  select.innerHTML = hosts().map((host) => {
+    const detail = host.kind === "ssh" ? `SSH · ${host.ssh_target || ""}` : "Local";
+    return `<option value="${escapeHtml(host.id)}">${escapeHtml(host.name)} — ${escapeHtml(detail)}</option>`;
+  }).join("");
+  if (current && hosts().some((h) => h.id === current)) select.value = current;
+}
+
+function renderSessions() {
+  const list = els["sessions-list"];
+  if (store.sessionsLoading && !store.sessions.length) {
+    list.innerHTML = `<div class="sessions-empty">Loading sessions…</div>`;
+    return;
+  }
+  if (store.sessionsError) {
+    list.innerHTML = `<div class="sessions-empty">${escapeHtml(store.sessionsError)}</div>`;
+    return;
+  }
+  if (!store.sessions.length) {
+    list.innerHTML = `<div class="sessions-empty">No sessions yet on this host.<br>Start a new one to begin.</div>`;
+    return;
+  }
+  const activeId = store.chat && store.chat.host_id === store.activeHostId
+    ? store.chat.mini_session_id : null;
+  list.innerHTML = store.sessions.map((session) => {
+    const active = activeId && session.id === activeId;
+    const title = session.title || "(new session)";
+    const turns = Number(session.turns || 0);
+    const meta = [formatRelative(session.updated_at), turns ? `${turns} turn${turns === 1 ? "" : "s"}` : ""].filter(Boolean).join(" · ");
+    return `<button class="session-item ${active ? "active" : ""}" data-session-id="${escapeHtml(session.id)}" title="${escapeHtml(title)}">
+      <div class="session-title">${escapeHtml(title)}</div>
+      <div class="session-sub"><span class="session-dot ${active ? "live" : ""}"></span><span>${escapeHtml(meta)}</span></div>
+    </button>`;
+  }).join("");
+}
+
+async function loadSessions() {
+  const host = activeHost();
+  if (!host) return;
+  const hostId = host.id;
+  store.sessionsLoading = true;
+  store.sessionsError = "";
+  renderSessions();
+  try {
+    const data = await api.sessions(hostId);
+    if (store.activeHostId !== hostId) return;
+    store.sessions = data.sessions || [];
+  } catch (err) {
+    if (store.activeHostId !== hostId) return;
+    store.sessions = [];
+    store.sessionsError = err.status === 0 ? "Host unreachable" : err.message;
+  } finally {
+    if (store.activeHostId === hostId) {
+      store.sessionsLoading = false;
+      renderSessions();
+    }
+  }
+}
+
+async function selectHost(hostId, { persist = true } = {}) {
+  store.activeHostId = hostId;
+  localStorage.setItem("sa.host", hostId);
+  renderHostSelect();
+  renderSessions();
+  if (persist) {
+    try { await api.preferences({ last_host: hostId }); } catch { /* non-fatal */ }
+  }
+  loadSessions();
+}
+
+// ---------------------------------------------------------------------------
+// header / context meter / banner / composer
+// ---------------------------------------------------------------------------
+
+function hostLabel(hostId) {
+  const host = hostById(hostId);
+  if (!host) return hostId || "";
+  return host.kind === "ssh" ? `${host.name} (${host.ssh_target})` : host.name;
+}
+
+function renderHeader() {
+  const chat = store.chat;
+  if (!chat) {
+    els["chat-title"].textContent = "SuperAgent";
+    els["chat-meta"].innerHTML = "";
+    els["context-meter"].classList.add("hidden");
+    els["drawer-toggle"].disabled = true;
+    els["settings-btn"].disabled = true;
+    return;
+  }
+  els["chat-title"].textContent = chat.title || "New session";
+  const state = chat.state || {};
+  const bits = [];
+  bits.push(`<span>${escapeHtml(hostLabel(chat.host_id))}</span>`);
+  if (state.model) bits.push(`<span>${escapeHtml(state.model)}</span>`);
+  if (chat.workdir) bits.push(`<span title="${escapeHtml(chat.workdir)}">${escapeHtml(collapse(chat.workdir, 42))}</span>`);
+  if (state.permissions && state.permissions !== "auto") bits.push(`<span>${escapeHtml(state.permissions)}</span>`);
+  els["chat-meta"].innerHTML = bits.join('<span class="sep">·</span>');
+  els["drawer-toggle"].disabled = false;
+  els["settings-btn"].disabled = false;
+
+  const ctx = state.context || {};
+  if (typeof ctx.fraction === "number" && ctx.window) {
+    els["context-meter"].classList.remove("hidden");
+    const pct = Math.min(1, Math.max(0, ctx.fraction)) * 100;
+    const fill = els["context-fill"];
+    fill.style.width = `${pct > 0 ? Math.max(pct, 1.5) : 0}%`;
+    fill.className = "meter-fill";
+    const limitFrac = ctx.limit && ctx.window ? ctx.limit / ctx.window : 0.85;
+    if (ctx.fraction >= limitFrac) fill.classList.add("danger");
+    else if (ctx.fraction >= limitFrac * 0.8) fill.classList.add("warn");
+    els["context-percent"].textContent = percentLabel(ctx.fraction);
+    els["context-meter"].title = `Context: ${formatNumber(ctx.projected_tokens)} / ${formatNumber(ctx.window)} tokens` +
+      (ctx.limit ? ` (compaction at ${formatNumber(ctx.limit)})` : "");
+  } else {
+    els["context-meter"].classList.add("hidden");
+  }
+}
+
+function renderTransportBanner() {
+  const banner = els["transport-banner"];
+  const chat = store.chat;
+  if (!chat) { banner.classList.add("hidden"); return; }
+  const transport = chat.transport || {};
+  const status = transport.status || (chat.connected ? "connected" : "connecting");
+  let message = "";
+  let error = false;
+  let action = "";
+  if (store.sseDown && chat.connected) {
+    message = "Live connection interrupted — retrying…";
+  } else if (status === "connected" || (!status && chat.connected)) {
+    banner.classList.add("hidden");
+    return;
+  } else if (status === "connecting") {
+    message = transport.message || "Connecting to mini-code…";
+  } else if (status === "reconnecting") {
+    message = transport.message || "Connection lost — reconnecting…";
+  } else if (status === "disconnected") {
+    message = transport.message || "Disconnected from mini-code.";
+    error = true;
+    action = `<button data-banner-action="reconnect">Reconnect</button>`;
+  } else if (status === "error") {
+    message = transport.message || "Could not start mini-code.";
+    error = true;
+  } else if (status === "closed") {
+    message = transport.message || "Session ended.";
+  } else {
+    message = transport.message || status;
+  }
+  const detail = transport.detail ? ` — ${collapse(transport.detail, 180)}` : "";
+  banner.innerHTML = `<span>${escapeHtml(message + detail)}</span><span class="spacer"></span>${action}`;
+  banner.classList.remove("hidden", "error");
+  if (error) banner.classList.add("error");
+}
+
+function renderComposer() {
+  const chat = store.chat;
+  const input = els["composer-input"];
+  const sendBtn = els["send-btn"];
+  const stopBtn = els["stop-btn"];
+  const status = els["composer-status"];
+  if (!chat) {
+    els["composer"].classList.add("disabled");
+    input.disabled = true;
+    sendBtn.disabled = true;
+    stopBtn.classList.add("hidden");
+    status.textContent = "Start a new session to chat with mini-code";
+    return;
+  }
+  els["composer"].classList.remove("disabled");
+  input.disabled = false;
+  const pending = chat.pending || [];
+  const connected = chat.connected && !["reconnecting", "disconnected", "closed", "error"].includes((chat.transport || {}).status);
+  const busy = !!chat.busy;
+  sendBtn.disabled = !connected;
+  stopBtn.classList.toggle("hidden", !busy);
+  stopBtn.disabled = !connected;
+  sendBtn.textContent = busy ? "Queue" : "Send";
+  sendBtn.title = busy ? "Queue for the next turn" : "Send (Enter)";
+  // status line
+  let text = "";
+  if (pending.length) {
+    const req = pending[0];
+    text = req.kind === "permission" ? `Waiting for permission: ${req.name}` : "Waiting for your response above";
+  } else if (!connected) {
+    text = (chat.transport && chat.transport.message) || "Reconnecting…";
+  } else if (busy) {
+    const st = chat.status;
+    if (chat.streaming && chat.streaming.content) text = "Responding…";
+    else if (st && st.active) text = `${st.message || "Working"}${st.tool ? `: ${st.tool}` : ""}…`;
+    else text = "Working…";
+  } else {
+    const raw = input.value;
+    const slashMatch = raw.startsWith("/") && !raw.includes(" ") ? SLASH_COMMANDS.filter(([c]) => c.startsWith(raw)) : [];
+    if (slashMatch.length) text = slashMatch.slice(0, 3).map(([c, d]) => `${c} — ${d}`).join("   ");
+    else {
+      const model = chat.state && chat.state.model ? chat.state.model : "";
+      text = model ? `Ready · ${model}` : "Ready";
+    }
+  }
+  status.textContent = text;
+  autoGrowInput();
+}
+
+function autoGrowInput() {
+  const input = els["composer-input"];
+  if (!input) return;
+  input.style.height = "auto";
+  input.style.height = Math.min(input.scrollHeight, 220) + "px";
+}
+
+// ---------------------------------------------------------------------------
+// transcript
+// ---------------------------------------------------------------------------
+
+function emptyLandingHtml() {
+  return `<div class="empty-state">
+    <div class="empty-mark">◈</div>
+    <h1>SuperAgent</h1>
+    <p>A quiet, fast desktop shell for mini-code. Start a session in a project folder and talk to your local or remote agent.</p>
+    <div class="empty-actions"><button class="primary-btn" data-action="new-chat">New session</button></div>
+  </div>`;
+}
+
+function chatEmptyHtml(chat) {
+  const state = chat.state || {};
+  const host = hostById(chat.host_id);
+  const chips = [
+    ["Explore this project", "Explore this project and explain how it is structured."],
+    ["Find and fix a bug", "Look for a bug in this project and fix it with a test."],
+    ["Write tests", "Find gaps in the test suite and add focused tests."],
+  ];
+  const hostLine = host ? hostLabel(chat.host_id) : chat.host_id;
+  return `<div class="empty-state">
+    <div class="empty-mark">◈</div>
+    <h1>Ready when you are</h1>
+    <p>Session started on <strong>${escapeHtml(hostLine)}</strong> in <code>${escapeHtml(chat.workdir || state.allowed_dir || "")}</code>.</p>
+    <div class="empty-actions" style="flex-wrap:wrap;justify-content:center">
+      ${chips.map(([label, prompt]) => `<button class="ghost-btn" data-suggest="${escapeHtml(prompt)}">${escapeHtml(label)}</button>`).join("")}
+    </div>
+    <p class="empty-hint">Type a message below. Use <code>/help</code> for mini-code slash commands.</p>
+  </div>`;
+}
+
+function toolSummary(entry) {
+  const params = entry.params || {};
+  for (const key of ["command", "file_path", "path", "pattern", "query", "url", "task", "action", "name"]) {
+    if (params[key] !== undefined && params[key] !== null && String(params[key]).trim()) {
+      return collapse(params[key], 110);
+    }
+  }
+  const keys = Object.keys(params);
+  if (!keys.length) return "";
+  return collapse(`${keys[0]}: ${params[keys[0]]}`, 110);
+}
+
+function renderToolCard(entry) {
+  const callId = entry.call_id || entry.id;
+  const status = entry.status || "done";
+  const statusClass = status === "ok" ? "ok" : status;
+  const statusLabel = {
+    running: "running", ok: "done", done: "done", error: "failed", cancelled: "stopped",
+  }[status] || status;
+  const isOpen = store.openTools.has(callId) || status === "running";
+  const badgeChar = {
+    read_file: "R", write_file: "W", edit: "E", run_shell_command: "$",
+    grep: "G", glob: "F", web_search: "S", read_website: "W",
+    todo_write: "T", todo_update: "T", background: "B",
+  }[entry.name] || "⚒";
+  const params = entry.params || {};
+  const paramLines = Object.keys(params).length
+    ? renderToolParams(entry.name, params)
+    : "";
+  const resultText = entry.result == null ? "" : String(entry.result);
+  const resultHtml = resultText
+    ? `<div class="tool-section-label">Result</div><pre class="tool-pre">${escapeHtml(resultText)}</pre>`
+    : "";
+  const duration = entry.duration != null ? `<span class="tool-duration">${formatDuration(entry.duration)}</span>` : "";
+  const body = (paramLines || resultHtml)
+    ? `<div class="tool-body">${paramLines ? `<div class="tool-section-label">Parameters</div>${paramLines}` : ""}${resultHtml}</div>`
+    : "";
+  const spinner = status === "running" ? `<span class="spinner"></span>` : "";
+  return `<div class="entry tool-card status-${escapeHtml(statusClass)} ${isOpen ? "open" : ""}" data-tool-call="${escapeHtml(callId)}">
+    <button class="tool-head" type="button" data-tool-toggle="${escapeHtml(callId)}">
+      <span class="tool-badge">${escapeHtml(badgeChar)}</span>
+      <span class="tool-name">${escapeHtml(entry.name || "tool")}</span>
+      <span class="tool-summary">${escapeHtml(toolSummary(entry))}</span>
+      ${duration}
+      <span class="tool-status ${escapeHtml(statusClass)}">${spinner}${escapeHtml(statusLabel)}</span>
+      <span class="tool-chevron">›</span>
+    </button>
+    ${body}
+  </div>`;
+}
+
+function renderToolParams(name, params) {
+  const keys = Object.keys(params);
+  if (name === "run_shell_command" && params.command) {
+    const rest = { ...params };
+    delete rest.command;
+    let html = `<pre class="tool-pre">$ ${escapeHtml(params.command)}</pre>`;
+    if (Object.keys(rest).length) html += `<pre class="tool-pre">${escapeHtml(JSON.stringify(rest, null, 2))}</pre>`;
+    return html;
+  }
+  if ((name === "edit" || name === "write_file") && (params.old_string !== undefined || params.content !== undefined)) {
+    const rest = { ...params };
+    delete rest.old_string; delete rest.new_string; delete rest.content;
+    let html = "";
+    if (Object.keys(rest).length) html += `<pre class="tool-pre">${escapeHtml(JSON.stringify(rest, null, 2))}</pre>`;
+    if (params.old_string !== undefined) {
+      html += `<pre class="tool-pre diff-old">- ${escapeHtml(String(params.old_string).replace(/\n/g, "\n- "))}</pre>`;
+      html += `<pre class="tool-pre diff-new">+ ${escapeHtml(String(params.new_string || "").replace(/\n/g, "\n+ "))}</pre>`;
+    }
+    if (params.content !== undefined) {
+      const content = String(params.content);
+      const clipped = content.length > 4000 ? content.slice(0, 4000) + "\n… (truncated in card)" : content;
+      html += `<pre class="tool-pre">${escapeHtml(clipped)}</pre>`;
+    }
+    return html;
+  }
+  const text = JSON.stringify(params, null, 2);
+  return `<pre class="tool-pre">${escapeHtml(text.length > 6000 ? text.slice(0, 6000) + "\n…" : text)}</pre>`;
+}
+
+function renderEntry(entry) {
+  if (!entry) return "";
+  if (entry.type === "message") {
+    const reasoning = entry.reasoning
+      ? `<details class="reasoning-details"><summary>Reasoning</summary><div class="reasoning-body">${escapeHtml(entry.reasoning)}</div></details>`
+      : "";
+    if (entry.role === "user") {
+      return `<div class="entry entry-message user">
+        <div class="role-label">You</div>
+        <div class="message-body">${escapeHtml(entry.content || "")}</div>
+      </div>`;
+    }
+    const badge = entry.interrupted ? `<span class="entry-interrupted-badge">stopped</span>` : "";
+    return `<div class="entry entry-message assistant">
+      <div class="role-label"><span class="dot">●</span> Assistant ${badge}</div>
+      ${reasoning}
+      <div class="message-body md">${renderMarkdown(entry.content || "")}</div>
+    </div>`;
+  }
+  if (entry.type === "tool") return renderToolCard(entry);
+  if (entry.type === "notice") {
+    const icon = { warn: "!", error: "✕", ok: "✓", info: "•" }[entry.level] || "•";
+    return `<div class="entry entry-notice ${escapeHtml(entry.level || "info")}">
+      <span class="notice-icon">${icon}</span><span class="notice-text">${escapeHtml(entry.message || "")}</span>
+    </div>`;
+  }
+  if (entry.type === "panel") {
+    const lines = (entry.lines || []).join("\n");
+    return `<div class="entry entry-panel">
+      ${entry.title ? `<div class="panel-title">${escapeHtml(entry.title)}</div>` : ""}
+      <pre class="panel-lines">${escapeHtml(lines)}</pre>
+    </div>`;
+  }
+  return "";
+}
+
+function renderTranscript({ forceScroll = false } = {}) {
+  const t = els["transcript"];
+  const wasStick = forceScroll || store.stickBottom;
+  const oldTop = t.scrollTop;
+  const chat = store.chat;
+  if (!chat) {
+    t.innerHTML = emptyLandingHtml();
+    store.stickBottom = true;
+    return;
+  }
+  const entries = chat.transcript || [];
+  if (!entries.length) {
+    t.innerHTML = chatEmptyHtml(chat);
+  } else {
+    t.innerHTML = entries.map(renderEntry).join("");
+  }
+  updateStreamingDom();
+  if (wasStick) {
+    t.scrollTop = t.scrollHeight;
+    store.stickBottom = true;
+  } else {
+    t.scrollTop = oldTop;
+  }
+}
+
+function updateStreamingDom() {
+  const t = els["transcript"];
+  const chat = store.chat;
+  if (!t || !chat) return;
+  const content = (chat.streaming && chat.streaming.content) || "";
+  const reasoning = (chat.streaming && chat.streaming.reasoning) || "";
+  const status = chat.status || {};
+  const toolRunning = status.active && status.kind === "tool_call";
+  const thinking = status.active && !toolRunning && !content && !reasoning;
+  let node = document.getElementById("streaming-entry");
+  const hasContent = !!(content || reasoning);
+  if (!hasContent && !thinking) {
+    if (node) node.remove();
+    return;
+  }
+  const wasStick = store.stickBottom;
+  if (!node) {
+    node = document.createElement("div");
+    node.id = "streaming-entry";
+    node.className = "entry entry-message assistant streaming-block";
+    node.innerHTML = `<div class="role-label"><span class="dot">●</span> Assistant</div>
+      <details class="reasoning-details hidden" open><summary>Thinking…</summary><div class="reasoning-body"></div></details>
+      <div class="streaming-text"></div>
+      <div class="streaming-activity"><span class="spinner"></span><span class="activity-text"></span></div>`;
+    t.appendChild(node);
+  } else if (t.lastElementChild !== node) {
+    t.appendChild(node);
+  }
+  const details = node.querySelector(".reasoning-details");
+  const reasoningBody = node.querySelector(".reasoning-body");
+  const textNode = node.querySelector(".streaming-text");
+  const activity = node.querySelector(".streaming-activity");
+  const activityText = node.querySelector(".activity-text");
+  if (reasoning) {
+    details.classList.remove("hidden");
+    reasoningBody.textContent = reasoning;
+  } else {
+    details.classList.add("hidden");
+  }
+  textNode.textContent = content;
+  if (thinking) {
+    activity.classList.remove("hidden");
+    const st = chat.status || {};
+    activityText.textContent = `${st.message || "Thinking"}${st.tool ? `: ${st.tool}` : ""}…`;
+  } else if (!content && chat.busy && !toolRunning) {
+    activity.classList.remove("hidden");
+    activityText.textContent = "Working…";
+  } else {
+    activity.classList.add("hidden");
+  }
+  if (wasStick) t.scrollTop = t.scrollHeight;
+}
+
+// ---------------------------------------------------------------------------
+// pending requests (permission / choice / input)
+// ---------------------------------------------------------------------------
+
+function renderPending() {
+  const host = els["pending-host"];
+  const chat = store.chat;
+  const pending = (chat && chat.pending) || [];
+  if (!pending.length) {
+    host.classList.add("hidden");
+    host.innerHTML = "";
+    return;
+  }
+  const req = pending[0];
+  host.classList.remove("hidden");
+  if (req.kind === "permission") {
+    const params = req.params && Object.keys(req.params).length ? req.params : null;
+    const detail = req.shell_cmd
+      ? `$ ${req.shell_cmd}`
+      : (params ? JSON.stringify(params, null, 2) : (req.params_text || "{}"));
+    const risk = req.tier === "ask" && req.reason
+      ? `<div class="risk">Risky command — ${escapeHtml(req.reason)}</div>` : "";
+    host.innerHTML = `<div class="pending-card" data-request="${escapeHtml(req.id)}">
+      <div class="pending-title"><span class="pending-tag">Permission</span> Run <code>${escapeHtml(req.name || "tool")}</code>?</div>
+      ${risk}
+      <pre>${escapeHtml(detail)}</pre>
+      <div class="pending-actions">
+        <span class="spacer"></span>
+        <button class="ghost-btn" data-respond="deny">Deny</button>
+        <button class="primary-btn" data-respond="allow">Allow</button>
+      </div>
+    </div>`;
+  } else if (req.kind === "choice") {
+    const options = req.options || [];
+    host.innerHTML = `<div class="pending-card" data-request="${escapeHtml(req.id)}">
+      <div class="pending-title"><span class="pending-tag">Choice</span> ${escapeHtml(req.title || "Choose an option")}</div>
+      <select class="input" data-choice-select>
+        ${options.map((opt, i) => `<option value="${i + 1}" ${Number(req.default) === i + 1 ? "selected" : ""}>${escapeHtml(opt)}</option>`).join("")}
+      </select>
+      <div class="pending-actions">
+        <span class="spacer"></span>
+        ${req.allow_exit ? `<button class="ghost-btn" data-respond="exit">Back</button>` : ""}
+        <button class="primary-btn" data-respond="choice">Choose</button>
+      </div>
+    </div>`;
+  } else {
+    host.innerHTML = `<div class="pending-card" data-request="${escapeHtml(req.id)}">
+      <div class="pending-title"><span class="pending-tag">Input</span> ${escapeHtml(collapse(req.prompt || "Input needed", 120))}</div>
+      <input type="${req.secret ? "password" : "text"}" data-input-field placeholder="${escapeHtml(req.prompt || "")}" autocomplete="off">
+      <div class="pending-actions">
+        <span class="spacer"></span>
+        <button class="ghost-btn" data-respond="cancel">Cancel</button>
+        <button class="primary-btn" data-respond="input">Submit</button>
+      </div>
+    </div>`;
+  }
+}
+
+async function respondPending(action, card) {
+  const chat = store.chat;
+  if (!chat) return;
+  const requestId = card.dataset.request;
+  const req = (chat.pending || []).find((p) => p.id === requestId);
+  if (!req) return;
+  let value = null;
+  if (req.kind === "permission") {
+    value = action === "allow";
+  } else if (req.kind === "choice") {
+    if (action === "exit") value = null;
+    else {
+      const select = $("[data-choice-select]", card);
+      value = Number(select.value);
+    }
+  } else if (req.kind === "input") {
+    if (action === "cancel") value = null;
+    else value = $("[data-input-field]", card).value;
+  }
+  $$("button", card).forEach((b) => { b.disabled = true; });
+  try {
+    await api.respond(chat.id, requestId, value);
+    chat.pending = chat.pending.filter((p) => p.id !== requestId);
+    renderPending();
+    renderComposer();
+  } catch (err) {
+    toast(err.message, "error");
+    renderPending();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// drawer
+// ---------------------------------------------------------------------------
+
+function renderDrawer() {
+  const drawer = els["drawer"];
+  drawer.classList.toggle("hidden", !store.drawerOpen);
+  if (!store.drawerOpen) return;
+  const chat = store.chat;
+  const body = els["drawer-body"];
+  if (!chat) {
+    body.innerHTML = `<div class="empty-drawer">No active session.</div>`;
+    return;
+  }
+  const state = chat.state || {};
+  for (const tab of $$("#drawer-tabs .tab")) {
+    tab.classList.toggle("active", tab.dataset.tab === store.drawerTab);
+  }
+  if (store.drawerTab === "overview") body.innerHTML = renderDrawerOverview(chat, state);
+  else if (store.drawerTab === "plan") body.innerHTML = renderDrawerPlan(state);
+  else if (store.drawerTab === "todos") body.innerHTML = renderDrawerTodos(state);
+  else body.innerHTML = renderDrawerTasks(chat, state);
+}
+
+function renderDrawerOverview(chat, state) {
+  const usage = state.usage || {};
+  const ctx = state.context || {};
+  const frac = typeof ctx.fraction === "number" ? Math.min(1, Math.max(0, ctx.fraction)) : null;
+  const host = hostById(chat.host_id);
+  const flags = [];
+  if (state.shell_enabled) flags.push("shell");
+  if (state.auto_mode) flags.push("auto");
+  if (state.plan_mode) flags.push(`plan:${state.plan_strategy || ""}`);
+  if (state.subagents_enabled) flags.push("subagents");
+  if (state.background_enabled) flags.push("background");
+  if (state.dynamic_todo_tracking) flags.push("todos");
+  if (state.skills_enabled) flags.push("skills");
+  if (state.scratchpad) flags.push("scratchpad");
+  let ctxHtml = `<div class="empty-drawer">Context usage unavailable</div>`;
+  if (frac !== null) {
+    const pct = frac * 100;
+    const limitFrac = ctx.limit && ctx.window ? ctx.limit / ctx.window : 0.85;
+    const cls = frac >= limitFrac ? "danger" : (frac >= limitFrac * 0.8 ? "warn" : "");
+    ctxHtml = `<div class="ctx-bar-wrap"><div class="ctx-bar ${cls}"><div style="width:${pct > 0 ? Math.max(pct, 1.5) : 0}%"></div></div>
+      <div class="ctx-caption">${formatNumber(ctx.projected_tokens)} / ${formatNumber(ctx.window)} tokens (${percentLabel(frac)})</div></div>
+      <div class="usage-row"><span class="label">Compaction limit</span><span>${formatNumber(ctx.limit)} tokens</span></div>
+      <div class="usage-row"><span class="label">Compaction strategy</span><span>${escapeHtml(state.compaction_strategy || "—")}</span></div>`;
+  }
+  const logs = (chat.logs || []).slice(-8).reverse();
+  const logsHtml = logs.length
+    ? `<div class="dcard"><div class="dcard-title">Recent activity</div>${logs.map((log) =>
+        `<div class="task-meta" style="color:${log.level === "error" ? "var(--danger)" : (log.level === "warn" ? "var(--warn)" : "var(--muted)")}">${escapeHtml(collapse(log.message, 160))}</div>`).join("")}</div>`
+    : "";
+  return `
+    <div class="dcard">
+      <div class="dcard-title">Session</div>
+      <div class="kv">
+        <span class="k">Host</span><span class="v">${escapeHtml(host ? host.name : chat.host_id)}</span>
+        <span class="k">Session ID</span><span class="v mono">${escapeHtml(chat.mini_session_id || "pending…")}</span>
+        <span class="k">Workdir</span><span class="v mono">${escapeHtml(chat.workdir || "—")}</span>
+        <span class="k">Model</span><span class="v mono">${escapeHtml(state.model || "—")}</span>
+        <span class="k">Server</span><span class="v mono">${escapeHtml(state.server_url || "—")}</span>
+        <span class="k">Permissions</span><span class="v">${escapeHtml(state.permissions || "—")}</span>
+        <span class="k">Features</span><span class="v">${escapeHtml(flags.length ? flags.join(", ") : "defaults")}</span>
+      </div>
+    </div>
+    <div class="dcard">
+      <div class="dcard-title">Tokens</div>
+      <div class="usage-row"><span class="label">Input</span><span>${formatNumber(usage.prompt_tokens)}</span></div>
+      <div class="usage-row"><span class="label">Output</span><span>${formatNumber(usage.completion_tokens)}</span></div>
+      <div class="usage-row"><span class="label">Total</span><span>${formatNumber(usage.total_tokens)}</span></div>
+      <div class="usage-row"><span class="label">LLM calls</span><span>${formatNumber(usage.llm_calls)}</span></div>
+      <div class="usage-row"><span class="label">Tool calls</span><span>${formatNumber(usage.tool_calls)}</span></div>
+    </div>
+    <div class="dcard">
+      <div class="dcard-title">Context window</div>
+      ${ctxHtml}
+    </div>
+    ${logsHtml}`;
+}
+
+function renderDrawerPlan(state) {
+  const goal = state.goal || "";
+  const plan = state.plan || "";
+  if (!state.plan_mode && !goal && !plan) {
+    return `<div class="empty-drawer">Plan mode is off for this session.<br>Enable <code>--plan</code> when starting a session, or turn it on in Session settings.</div>`;
+  }
+  let html = "";
+  if (goal) {
+    html += `<div class="dcard"><div class="dcard-title">Current goal</div><div class="goal-box">${escapeHtml(goal.replace(/^# Current Goal\s*/i, "").trim())}</div></div>`;
+  }
+  if (plan) {
+    html += `<div class="dcard"><div class="dcard-title">Plan</div><div class="plan-content md">${renderMarkdown(plan)}</div></div>`;
+  }
+  if (!html) html = `<div class="empty-drawer">No plan recorded yet. Send a prompt and mini-code will draft one.</div>`;
+  return html;
+}
+
+function renderDrawerTodos(state) {
+  const items = state.todos || [];
+  if (!items.length) {
+    const hint = state.dynamic_todo_tracking
+      ? "The agent hasn’t created a todo list yet."
+      : "Dynamic todo tracking is off for this session. Enable it when starting a session or in Session settings.";
+    return `<div class="empty-drawer">${escapeHtml(hint)}</div>`;
+  }
+  const completed = items.filter((i) => i.status === "completed").length;
+  return `<div class="dcard"><div class="dcard-title">${completed} of ${items.length} done</div>
+    ${items.map((item) => {
+      const check = item.status === "completed" ? "✓" : (item.status === "in_progress" ? "~" : "");
+      const label = item.status === "in_progress" ? "in progress" : item.status;
+      return `<div class="todo-item ${escapeHtml(item.status)}">
+        <span class="todo-check">${check}</span>
+        <span class="todo-text">${escapeHtml(item.content)}</span>
+        <span class="todo-status-label">${escapeHtml(label)}</span>
+      </div>`;
+    }).join("")}
+  </div>`;
+}
+
+function renderDrawerTasks(chat, state) {
+  const tasks = state.background_tasks || [];
+  if (!tasks.length) {
+    const hint = state.background_enabled
+      ? "No background tasks are running or recorded."
+      : "Background tasks are off for this session. Enable them in Session settings.";
+    return `<div class="empty-drawer">${escapeHtml(hint)}</div>`;
+  }
+  return tasks.map((task) => {
+    const status = task.status || "unknown";
+    const pillClass = status === "completed" || status === "done" ? "ok" : (status === "failed" || status === "error" ? "error" : "");
+    const details = [];
+    if (task.age_seconds != null) details.push(`${formatDuration(task.age_seconds)} elapsed`);
+    if (task.exit_code != null) details.push(`exit ${task.exit_code}`);
+    if (task.result) details.push(task.result);
+    if (task.error) details.push(task.error);
+    if (task.log_path) details.push(task.log_path);
+    return `<div class="task-item">
+      <div class="task-head">
+        <span class="task-id">${escapeHtml(task.id || "")}</span>
+        <span class="task-label" title="${escapeHtml(task.label || "")}">${escapeHtml(task.label || task.kind || "task")}</span>
+        <span class="task-pill ${pillClass}">${escapeHtml(status)}</span>
+      </div>
+      ${details.length ? `<div class="task-meta">${escapeHtml(details.join("\n"))}</div>` : ""}
+    </div>`;
+  }).join("");
+}
+
+async function refreshStateSilent() {
+  const chat = store.chat;
+  if (!chat || !chat.connected) return;
+  try {
+    const data = await api.refresh(chat.id);
+    if (store.chat && store.chat.id === chat.id && data.state) {
+      store.chat.state = data.state;
+      renderHeader();
+      renderDrawer();
+    }
+  } catch { /* ignore polling errors */ }
+}
+
+function updateRefreshTimer() {
+  if (store.refreshTimer) { clearInterval(store.refreshTimer); store.refreshTimer = null; }
+  if (store.drawerOpen && store.chat) {
+    store.refreshTimer = setInterval(refreshStateSilent, 2500);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// modal plumbing
+// ---------------------------------------------------------------------------
+
+function openModal(html, { wide = false } = {}) {
+  els["modal"].className = `modal ${wide ? "wide" : ""}`;
+  els["modal"].innerHTML = html;
+  els["modal-backdrop"].classList.remove("hidden");
+}
+
+function closeModal() {
+  els["modal-backdrop"].classList.add("hidden");
+  els["modal"].innerHTML = "";
+  store.modal = null;
+  store.modalState = null;
+}
+
+function modalHead(title, subtitle) {
+  return `<div class="modal-head">
+    <div><h2>${escapeHtml(title)}</h2>${subtitle ? `<p>${escapeHtml(subtitle)}</p>` : ""}</div>
+    <button class="icon-btn" data-modal-close title="Close" aria-label="Close">✕</button>
+  </div>`;
+}
+
+// ---------------------------------------------------------------------------
+// new chat modal
+// ---------------------------------------------------------------------------
+
+function openNewChatModal(prefill = {}) {
+  const host = activeHost();
+  if (!host) { toast("No hosts configured", "error"); return; }
+  const lastOptions = (() => {
+    try { return JSON.parse(localStorage.getItem("sa.options") || "{}"); }
+    catch { return {}; }
+  })();
+  const options = {
+    auto_mode: true,
+    enable_shell: true,
+    ...lastOptions,
+    ...(prefill.options || {}),
+  };
+  const recent = store.state.recent_workdirs || [];
+  const workdir = prefill.workdir || (host.kind === "local"
+    ? (recent[0] || host.workdir || "")
+    : (host.workdir || "~"));
+  const toggleDefs = [
+    ["enable_shell", "Shell execution", "run shell commands"],
+    ["auto_mode", "Auto mode", "continue through tool steps"],
+    ["plan", "Plan mode", "goal + plan tracking"],
+    ["ask_permission", "Ask permission", "confirm every tool call"],
+    ["dynamic_todo_tracking", "Todo tracking", "structured todo list"],
+    ["enable_subagents", "Sub-agents", "delegate to nested agents"],
+    ["background", "Background tasks", "long-running shells / subagents"],
+    ["scratchpad", "Scratchpad", "notes file under .mini"],
+  ];
+  openModal(`${modalHead("New session", "Start a mini-code conversation on a host.")}
+    <div class="modal-section">
+      <label for="nc-host">Host</label>
+      <select id="nc-host" class="input">${hosts().map((h) =>
+        `<option value="${escapeHtml(h.id)}" ${h.id === host.id ? "selected" : ""}>${escapeHtml(h.name)} — ${h.kind === "ssh" ? escapeHtml(h.ssh_target) : "Local"}</option>`).join("")}</select>
+    </div>
+    <div class="modal-section">
+      <label for="nc-workdir">Working directory</label>
+      <input id="nc-workdir" class="input mono" list="nc-workdirs" value="${escapeHtml(workdir)}" placeholder="${host.kind === "ssh" ? "/home/you/project" : "/path/to/project"}">
+      <datalist id="nc-workdirs">${recent.map((dir) => `<option value="${escapeHtml(dir)}"></option>`).join("")}</datalist>
+      <div class="help">mini-code’s filesystem sandbox and shell start here.${host.kind === "ssh" ? " Use a path on the remote machine." : ""}</div>
+    </div>
+    <div class="modal-section">
+      <span class="field-label">Session options</span>
+      <div class="toggle-grid">
+        ${toggleDefs.map(([key, label, hint]) => `<label class="toggle"><input type="checkbox" data-opt="${key}" ${options[key] ? "checked" : ""}><span>${escapeHtml(label)}<small>${escapeHtml(hint)}</small></span></label>`).join("")}
+      </div>
+    </div>
+    <details class="modal-section">
+      <summary style="cursor:pointer;color:var(--muted);font-size:12.5px">Model & connection overrides (optional)</summary>
+      <div class="row2" style="margin-top:10px">
+        <div><label class="field-label" for="nc-model">Model</label><input id="nc-model" class="input" value="${escapeHtml(options.model || "")}" placeholder="use session settings"></div>
+        <div><label class="field-label" for="nc-url">Server URL</label><input id="nc-url" class="input" value="${escapeHtml(options.url || "")}" placeholder="use session settings"></div>
+      </div>
+      <div style="margin-top:9px"><label class="field-label" for="nc-apikey">API key</label><input id="nc-apikey" class="input" type="password" value="${escapeHtml(options.api_key || "")}" placeholder="leave blank to use stored key" autocomplete="off"></div>
+      <div style="margin-top:9px"><label class="field-label" for="nc-extra">Extra CLI args</label><input id="nc-extra" class="input mono" value="${escapeHtml(options.extra_args || "")}" placeholder="e.g. --compaction-strategy predict-files"></div>
+    </details>
+    <div id="nc-error" class="form-error hidden"></div>
+    <div class="modal-actions">
+      <button class="ghost-btn" data-modal-close>Cancel</button>
+      <button class="primary-btn" id="nc-create">Start session</button>
+    </div>`);
+  const submit = async () => {
+    const btn = $("#nc-create");
+    const errBox = $("#nc-error");
+    errBox.classList.add("hidden");
+    btn.disabled = true; btn.textContent = "Starting…";
+    const chosenHost = $("#nc-host").value;
+    const opts = {};
+    for (const [key] of toggleDefs) {
+      const box = $(`[data-opt="${key}"]`);
+      if (box && box.checked) opts[key] = true;
+    }
+    const extraFields = [
+      ["model", $("#nc-model").value.trim()],
+      ["url", $("#nc-url").value.trim()],
+      ["api_key", $("#nc-apikey").value.trim()],
+      ["extra_args", $("#nc-extra").value.trim()],
+    ];
+    for (const [key, value] of extraFields) if (value) opts[key] = value;
+    localStorage.setItem("sa.options", JSON.stringify(opts));
+    const workdirValue = $("#nc-workdir").value.trim();
+    try {
+      const snapshot = await api.openChat({
+        host_id: chosenHost,
+        workdir: workdirValue,
+        options: opts,
+      });
+      closeModal();
+      store.activeHostId = chosenHost;
+      renderHostSelect();
+      await attachSnapshot(snapshot);
+      const draft = store.pendingDraft;
+      store.pendingDraft = null;
+      if (draft) await sendPromptText(draft);
+      refreshSessionsSafe();
+    } catch (err) {
+      errBox.textContent = err.message;
+      errBox.classList.remove("hidden");
+      btn.disabled = false; btn.textContent = "Start session";
+    }
+  };
+  $("#nc-create").addEventListener("click", submit);
+  $("#nc-workdir").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") { e.preventDefault(); submit(); }
+  });
+  setTimeout(() => { const el = $("#nc-workdir"); if (el) el.focus(); }, 20);
+}
+
+// ---------------------------------------------------------------------------
+// session settings modal
+// ---------------------------------------------------------------------------
+
+async function openSettingsModal() {
+  const chat = store.chat;
+  if (!chat) return;
+  openModal(`${modalHead("Session settings", "These values are stored by mini-code with this session.")}
+    <div id="settings-body"><div class="modal-busy">Loading settings…</div></div>
+    <div id="settings-error" class="form-error hidden"></div>
+    <div class="modal-actions">
+      <span class="modal-busy" id="settings-note"></span>
+      <span class="spacer"></span>
+      <button class="ghost-btn" data-modal-close>Cancel</button>
+      <button class="primary-btn" id="settings-save" disabled>Save changes</button>
+    </div>`, { wide: true });
+  let settings = [];
+  try {
+    const data = await api.settings(chat.id);
+    settings = data.settings || [];
+  } catch (err) {
+    $("#settings-body").innerHTML = `<div class="form-error">${escapeHtml(err.message)}</div>`;
+    return;
+  }
+  const changes = {};
+  const groups = {};
+  for (const row of settings) {
+    const group = row.group || "Other";
+    if (!groups[group]) groups[group] = [];
+    groups[group].push(row);
+  }
+  const updateSave = () => {
+    const count = Object.keys(changes).length;
+    $("#settings-save").disabled = count === 0;
+    $("#settings-note").textContent = count ? `${count} unsaved change${count === 1 ? "" : "s"}` : "";
+  };
+  const renderRow = (row) => {
+    const name = row.name;
+    const value = String(row.value == null ? "" : row.value);
+    if (!row.mutable) {
+      return `<div class="setting-row"><label>${escapeHtml(name)}</label><span class="immutable">${escapeHtml(value)}</span></div>`;
+    }
+    let control = "";
+    if (name === "api-key") {
+      control = `<input class="input" type="password" data-setting="${escapeHtml(name)}" placeholder="${escapeHtml(row.display || "(not set)")}" autocomplete="off">`;
+    } else if (row.kind === "bool") {
+      control = `<input type="checkbox" data-setting="${escapeHtml(name)}" ${value === "on" ? "checked" : ""}>`;
+    } else if (row.kind === "choice" && (row.choices || []).length) {
+      control = `<select class="input" data-setting="${escapeHtml(name)}">
+        ${row.choices.map((choice) => `<option value="${escapeHtml(choice)}" ${value === String(choice) ? "selected" : ""}>${escapeHtml(choice)}</option>`).join("")}
+      </select>`;
+    } else {
+      const displayValue = value === "(derived)" || value === "(not set)" ? "" : value;
+      control = `<input class="input" data-setting="${escapeHtml(name)}" value="${escapeHtml(displayValue)}" placeholder="${escapeHtml(row.display || "")}" ${row.kind === "int" || row.kind === "float" ? 'inputmode="decimal"' : ""}>`;
+    }
+    return `<div class="setting-row">
+      <label for="set-${escapeHtml(name)}"><span class="setting-name">${escapeHtml(name)}</span>${escapeHtml((row.display || "").replace(/\s*\(default\)$/, ""))}</label>
+      ${control}
+    </div>`;
+  };
+  $("#settings-body").innerHTML = `<div class="settings-list">${Object.keys(groups).map((group) =>
+    `<div class="settings-group"><h3>${escapeHtml(group)}</h3>${groups[group].map(renderRow).join("")}</div>`).join("")}</div>`;
+  for (const input of $$("[data-setting]", $("#settings-body"))) {
+    const name = input.dataset.setting;
+    const row = settings.find((s) => s.name === name);
+    if (!row) continue;
+    if (input.type === "checkbox") {
+      input.addEventListener("change", () => { changes[name] = input.checked ? "on" : "off"; updateSave(); });
+    } else {
+      input.addEventListener("input", () => {
+        if (input.value === "") delete changes[name];
+        else changes[name] = input.value;
+        updateSave();
+      });
+    }
+  }
+  $("#settings-save").addEventListener("click", async () => {
+    const errBox = $("#settings-error");
+    errBox.classList.add("hidden");
+    const btn = $("#settings-save");
+    btn.disabled = true; btn.textContent = "Saving…";
+    try {
+      await api.setSettings(chat.id, changes);
+      closeModal();
+      toast("Settings saved", "ok");
+      refreshStateSilent();
+    } catch (err) {
+      errBox.textContent = err.message;
+      errBox.classList.remove("hidden");
+      btn.disabled = false; btn.textContent = "Save changes";
+    }
+  });
+}
+
+// ---------------------------------------------------------------------------
+// hosts modal
+// ---------------------------------------------------------------------------
+
+function openHostsModal() {
+  store.modalState = {
+    selectedId: store.activeHostId,
+    draft: null,
+    editingNew: false,
+    probe: null,
+    deleteArmed: false,
+    busy: false,
+  };
+  renderHostsModal();
+}
+
+function hostDraftFrom(host) {
+  return {
+    id: host ? host.id : "",
+    kind: host ? host.kind : "ssh",
+    name: host ? host.name : "",
+    ssh_target: host ? (host.ssh_target || "") : "",
+    port: host && host.port ? String(host.port) : "",
+    identity_file: host ? (host.identity_file || "") : "",
+    ssh_options: host ? (host.ssh_options || "") : "",
+    workdir: host ? (host.workdir || "") : "",
+    remote_zipapp: host ? (host.remote_zipapp || ".local/share/superagent/mini_code.pyz") : ".local/share/superagent/mini_code.pyz",
+    python: host ? (host.python || "") : "",
+    mini_code_command: host ? (host.mini_code_command || "") : "",
+    mini_code_source: host ? (host.mini_code_source || "") : "",
+    extra_args: host ? (host.extra_args || "") : "",
+  };
+}
+
+function renderHostsModal() {
+  const ms = store.modalState;
+  if (!ms) return;
+  const list = hosts();
+  if (ms.draft === null) {
+    const existing = list.find((h) => h.id === ms.selectedId) || list[0] || null;
+    if (existing) ms.draft = hostDraftFrom(existing);
+  }
+  let probeHtml = "";
+  if (ms.probe) {
+    const cls = ms.probe.ok ? "ok" : "error";
+    const detail = ms.probe.ok
+      ? `${ms.probe.detail}${ms.probe.command ? `\ncommand: ${ms.probe.command}` : ""}`
+      : ms.probe.detail;
+    probeHtml = `<div class="probe-result ${cls}">${escapeHtml(detail)}</div>`;
+  }
+  const draft = ms.draft;
+  const isNew = ms.editingNew;
+  openModal(`${modalHead("Hosts", "Run mini-code locally or on a remote machine over SSH.")}
+    <div class="host-list">
+      ${list.map((host) => `<div class="host-item ${!isNew && ms.selectedId === host.id ? "active" : ""}" data-host-select="${escapeHtml(host.id)}">
+        <span class="host-name">${escapeHtml(host.name)}</span>
+        <span class="host-kind">${host.kind === "ssh" ? escapeHtml(host.ssh_target || "ssh") : "local"}</span>
+      </div>`).join("")}
+      <button class="ghost-btn" id="host-add" style="align-self:flex-start">+ Add host</button>
+    </div>
+    <div class="modal-section">
+      <div class="row2">
+        <div><label class="field-label" for="hf-name">Name</label><input id="hf-name" class="input" value="${escapeHtml(draft.name)}" placeholder="My server"></div>
+        <div><label class="field-label" for="hf-kind">Kind</label><select id="hf-kind" class="input">
+          <option value="local" ${draft.kind === "local" ? "selected" : ""}>Local machine</option>
+          <option value="ssh" ${draft.kind === "ssh" ? "selected" : ""}>SSH remote</option>
+        </select></div>
+      </div>
+    </div>
+    ${draft.kind === "ssh" ? `
+    <div class="modal-section">
+      <div class="row2">
+        <div><label class="field-label" for="hf-target">SSH target</label><input id="hf-target" class="input mono" value="${escapeHtml(draft.ssh_target)}" placeholder="user@host or ~/.ssh/config alias"></div>
+        <div><label class="field-label" for="hf-port">Port</label><input id="hf-port" class="input" value="${escapeHtml(draft.port)}" placeholder="22"></div>
+      </div>
+      <div class="help">Uses the system <code>ssh</code> client with BatchMode, keepalives and a shared ControlMaster socket.</div>
+    </div>
+    <div class="modal-section">
+      <div class="row2">
+        <div><label class="field-label" for="hf-identity">Identity file</label><input id="hf-identity" class="input mono" value="${escapeHtml(draft.identity_file)}" placeholder="~/.ssh/id_ed25519"></div>
+        <div><label class="field-label" for="hf-ssh-options">Extra ssh options</label><input id="hf-ssh-options" class="input mono" value="${escapeHtml(draft.ssh_options)}" placeholder="-o ProxyJump=bastion"></div>
+      </div>
+    </div>` : ""}
+    <div class="modal-section">
+      <label class="field-label" for="hf-workdir">${draft.kind === "ssh" ? "Remote working directory" : "Default working directory"}</label>
+      <input id="hf-workdir" class="input mono" value="${escapeHtml(draft.workdir)}" placeholder="${draft.kind === "ssh" ? "/home/you/project" : "~/projects/app"}">
+      <div class="help">Used as mini-code’s <code>--allowed-dir</code> when starting new sessions; each session can override it.</div>
+    </div>
+    <div class="modal-section">
+      <div class="row2">
+        <div><label class="field-label" for="hf-python">Python</label><input id="hf-python" class="input mono" value="${escapeHtml(draft.python)}" placeholder="auto"></div>
+        <div><label class="field-label" for="hf-source">mini-code checkout (local)</label><input id="hf-source" class="input mono" value="${escapeHtml(draft.mini_code_source)}" placeholder="auto-detect sibling"></div>
+      </div>
+    </div>
+    <div class="modal-section">
+      <label class="field-label" for="hf-command">mini-code command override</label>
+      <input id="hf-command" class="input mono" value="${escapeHtml(draft.mini_code_command)}" placeholder="${draft.kind === "ssh" ? "auto-detect (mini-code, module, or uploaded zipapp)" : "auto-detect"}">
+      <div class="help">Leave blank for auto-detection. For SSH, SuperAgent probes for <code>mini-code</code>, an importable module, or the uploaded zipapp.</div>
+    </div>
+    <div class="modal-section">
+      <div class="row2">
+        <div><label class="field-label" for="hf-extra">Extra CLI args</label><input id="hf-extra" class="input mono" value="${escapeHtml(draft.extra_args)}" placeholder="--compaction-strategy predict-messages"></div>
+        ${draft.kind === "ssh" ? `<div><label class="field-label" for="hf-zipapp">Remote zipapp path</label><input id="hf-zipapp" class="input mono" value="${escapeHtml(draft.remote_zipapp)}" placeholder=".local/share/superagent/mini_code.pyz"></div>` : ""}
+      </div>
+    </div>
+    ${probeHtml}
+    <div id="host-error" class="form-error hidden"></div>
+    <div class="modal-actions">
+      ${!isNew && draft.id !== "local" ? `<button class="ghost-btn" id="host-delete">${ms.deleteArmed ? "Click again to delete" : "Delete"}</button>` : ""}
+      <span class="spacer"></span>
+      <button class="ghost-btn" data-modal-close>Close</button>
+      <button class="ghost-btn" id="host-test">Test connection</button>
+      ${draft.kind === "ssh" ? `<button class="ghost-btn" id="host-install">Install mini-code</button>` : ""}
+      <button class="primary-btn" id="host-save">${isNew ? "Add host" : "Save host"}</button>
+    </div>`, { wide: true });
+
+  const readDraft = () => {
+    const val = (id) => { const el = $(`#${id}`); return el ? el.value.trim() : ""; };
+    const d = {
+      ...ms.draft,
+      kind: val("hf-kind") || ms.draft.kind,
+      name: val("hf-name"),
+      workdir: val("hf-workdir"),
+      python: val("hf-python"),
+      mini_code_source: val("hf-source"),
+      mini_code_command: val("hf-command"),
+      extra_args: val("hf-extra"),
+    };
+    if (d.kind === "ssh") {
+      d.ssh_target = val("hf-target");
+      d.port = val("hf-port");
+      d.identity_file = val("hf-identity");
+      d.ssh_options = val("hf-ssh-options");
+      d.remote_zipapp = val("hf-zipapp") || ".local/share/superagent/mini_code.pyz";
+    }
+    return d;
+  };
+  const saveHost = async () => {
+    const d = readDraft();
+    const errBox = $("#host-error");
+    errBox.classList.add("hidden");
+    if (!d.name && d.ssh_target) d.name = d.ssh_target;
+    if (!d.name) { errBox.textContent = "Give this host a name."; errBox.classList.remove("hidden"); return null; }
+    if (d.kind === "ssh" && !d.ssh_target) { errBox.textContent = "SSH target is required."; errBox.classList.remove("hidden"); return null; }
+    const payload = { ...d };
+    if (!payload.id) delete payload.id;
+    if (payload.port === "") payload.port = null;
+    try {
+      const res = await api.upsertHost(payload);
+      ms.draft = hostDraftFrom(res.host);
+      ms.selectedId = res.host.id;
+      ms.editingNew = false;
+      store.state.hosts = res.hosts;
+      if (!hosts().some((h) => h.id === store.activeHostId)) store.activeHostId = res.host.id;
+      renderHostSelect();
+      loadSessions();
+      return res.host.id;
+    } catch (err) {
+      errBox.textContent = err.message;
+      errBox.classList.remove("hidden");
+      return null;
+    }
+  };
+  const setBusy = (busy, label) => {
+    for (const id of ["host-save", "host-test", "host-install", "host-add", "host-delete"]) {
+      const b = $(`#${id}`); if (b) b.disabled = busy;
+    }
+  };
+  $("#host-kind").addEventListener("change", () => {
+    ms.draft = readDraft();
+    ms.draft.kind = $("#hf-kind").value;
+    if (draft.kind !== ms.draft.kind) ms.probe = null;
+    renderHostsModal();
+  });
+  $("#host-add").addEventListener("click", () => {
+    ms.editingNew = true;
+    ms.selectedId = null;
+    ms.draft = hostDraftFrom(null);
+    ms.draft.kind = "ssh";
+    ms.probe = null;
+    ms.deleteArmed = false;
+    renderHostsModal();
+  });
+  for (const item of $$("[data-host-select]")) {
+    item.addEventListener("click", () => {
+      const host = hosts().find((h) => h.id === item.dataset.hostSelect);
+      if (!host) return;
+      ms.editingNew = false;
+      ms.selectedId = host.id;
+      ms.draft = hostDraftFrom(host);
+      ms.probe = null;
+      ms.deleteArmed = false;
+      renderHostsModal();
+    });
+  }
+  $("#host-save").addEventListener("click", async () => {
+    setBusy(true, "Saving…");
+    const id = await saveHost();
+    if (id) {
+      toast("Host saved", "ok");
+      const host = hosts().find((h) => h.id === id);
+      ms.draft = hostDraftFrom(host);
+    }
+    renderHostsModal();
+  });
+  $("#host-test").addEventListener("click", async () => {
+    setBusy(true);
+    const id = await saveHost();
+    if (!id) { setBusy(false); return; }
+    ms.probe = { ok: true, detail: "Testing…" };
+    renderHostsModal();
+    try {
+      const result = await api.testHost(id);
+      ms.probe = result;
+    } catch (err) {
+      ms.probe = { ok: false, detail: err.message };
+    }
+    renderHostsModal();
+  });
+  const installBtn = $("#host-install");
+  if (installBtn) {
+    installBtn.addEventListener("click", async () => {
+      setBusy(true);
+      const id = await saveHost();
+      if (!id) { setBusy(false); return; }
+      ms.probe = { ok: true, detail: "Uploading mini-code zipapp…" };
+      renderHostsModal();
+      try {
+        const result = await api.installHost(id);
+        ms.probe = result;
+      } catch (err) {
+        ms.probe = { ok: false, detail: err.message };
+      }
+      renderHostsModal();
+    });
+  }
+  const deleteBtn = $("#host-delete");
+  if (deleteBtn) {
+    deleteBtn.addEventListener("click", async () => {
+      if (!ms.deleteArmed) {
+        ms.deleteArmed = true;
+        renderHostsModal();
+        return;
+      }
+      try {
+        await api.deleteHost(ms.draft.id);
+        store.state = await api.state();
+        ms.selectedId = store.state.last_host || hosts()[0]?.id;
+        if (store.chat && store.chat.host_id === ms.draft.id) detachChat();
+        if (!hosts().some((h) => h.id === store.activeHostId)) store.activeHostId = store.state.last_host || hosts()[0]?.id;
+        ms.editingNew = false;
+        ms.deleteArmed = false;
+        ms.draft = null;
+        ms.probe = null;
+        renderHostSelect();
+        loadSessions();
+        renderHostsModal();
+        toast("Host deleted", "ok");
+      } catch (err) {
+        ms.probe = { ok: false, detail: err.message };
+        renderHostsModal();
+      }
+    });
+  }
+}
+
+// ---------------------------------------------------------------------------
+// chat attachment / SSE event handling
+// ---------------------------------------------------------------------------
+
+function detachChat() {
+  if (store.eventSource) {
+    try { store.eventSource.close(); } catch { /* ignore */ }
+    store.eventSource = null;
+  }
+  store.chatId = null;
+  store.chat = null;
+  store.sseConnected = false;
+  store.sseDown = false;
+  store.openTools = new Set();
+  localStorage.removeItem("sa.chat");
+  updateRefreshTimer();
+  renderAll();
+}
+
+function applySnapshot(snapshot) {
+  store.chatId = snapshot.id;
+  store.chat = snapshot;
+  store.openTools = new Set();
+  localStorage.setItem("sa.chat", snapshot.id);
+  store.stickBottom = true;
+  if (snapshot.host_id && snapshot.host_id !== store.activeHostId) {
+    store.activeHostId = snapshot.host_id;
+    localStorage.setItem("sa.host", snapshot.host_id);
+    renderHostSelect();
+    loadSessions();
+  }
+  renderAll({ scroll: true });
+}
+
+async function attachSnapshot(snapshot) {
+  applySnapshot(snapshot);
+  connectEvents(snapshot.id);
+}
+
+function connectEvents(chatId) {
+  if (store.eventSource) {
+    try { store.eventSource.close(); } catch { /* ignore */ }
+    store.eventSource = null;
+  }
+  store.sseConnected = false;
+  const es = new EventSource(`/api/chats/${encodeURIComponent(chatId)}/events?token=${encodeURIComponent(TOKEN)}`);
+  store.eventSource = es;
+  es.onopen = () => {
+    if (store.eventSource !== es) return;
+    store.sseConnected = true;
+    store.sseDown = false;
+    renderTransportBanner();
+  };
+  es.onerror = () => {
+    if (store.eventSource !== es) return;
+    store.sseConnected = false;
+    store.sseDown = true;
+    renderTransportBanner();
+  };
+  es.onmessage = (msg) => {
+    if (store.eventSource !== es) return;
+    let event;
+    try { event = JSON.parse(msg.data); } catch { return; }
+    if (event.type === "snapshot") {
+      const wasStick = store.stickBottom;
+      const chat = event.chat;
+      store.chatId = chat.id;
+      store.chat = chat;
+      store.sseConnected = true;
+      store.sseDown = false;
+      localStorage.setItem("sa.chat", chat.id);
+      renderHeader(); renderTransportBanner(); renderPending(); renderComposer(); renderDrawer();
+      renderTranscript({ forceScroll: wasStick });
+      return;
+    }
+    handleProtocolEvent(event);
+  };
+}
+
+function localEntryId() { return uid("le"); }
+
+function appendAssistantMessage(chat, content, reasoning) {
+  if (!content && !reasoning) return;
+  chat.transcript.push({
+    id: localEntryId(), type: "message", role: "assistant",
+    content: content || "", ...(reasoning ? { reasoning } : {}), created_at: Date.now() / 1000,
+  });
+}
+
+function maybeNotice(chat, level, message) {
+  if (!["warn", "error", "ok"].includes(level)) return false;
+  const noisy = ["Saved usage to:", "LLM seems to have to an end of the task.",
+    "Continuing with LLM calls until no more tool calls.", "Saved session to "];
+  if (noisy.some((p) => message.startsWith(p))) return false;
+  chat.transcript.push({ id: localEntryId(), type: "notice", level, message, created_at: Date.now() / 1000 });
+  return true;
+}
+
+function handleProtocolEvent(event) {
+  const chat = store.chat;
+  if (!chat) return;
+  const type = event.type;
+  if (type === "ready") {
+    chat.mini_session_id = event.session_id || chat.mini_session_id;
+    chat.state = event.state || chat.state;
+    chat.transcript = (event.transcript || []).map((e) => ({ ...e }));
+    chat.busy = !!event.busy;
+    chat.streaming = { active: false, content: "", reasoning: "" };
+    chat.status = null;
+    chat.pending = [];
+    chat.connected = true;
+    chat.title = event.title || chat.title;
+    chat.transport = event.transport || { status: "connected", message: "", detail: "" };
+    store.sseDown = false;
+    renderHeader(); renderTransportBanner(); renderPending(); renderComposer();
+    renderTranscript({ forceScroll: true });
+    renderDrawer();
+    refreshSessionsSafe();
+    return;
+  }
+  if (type === "transport") {
+    chat.transport = { status: event.status, message: event.message, detail: event.detail };
+    if (["reconnecting", "disconnected", "error", "closed"].includes(event.status)) chat.connected = false;
+    if (event.status === "connected") chat.connected = true;
+    renderTransportBanner();
+    renderComposer();
+    renderHeader();
+    return;
+  }
+  if (type === "user.message") {
+    const content = event.content || "";
+    if (content) {
+      chat.transcript.push({
+        id: localEntryId(), type: "message", role: "user", content,
+        created_at: Date.now() / 1000,
+      });
+      if (!chat.title || chat.title === "New session") chat.title = collapse(content, 70);
+      renderHeader();
+    }
+    renderTranscript();
+    return;
+  }
+  if (type === "turn.start") {
+    chat.busy = true; chat.status = null;
+    chat.streaming = { active: false, content: "", reasoning: "" };
+    renderComposer();
+    renderTranscript();
+    return;
+  }
+  if (type === "assistant.delta") {
+    chat.streaming.active = true;
+    chat.streaming.content = (chat.streaming.content || "") + (event.text || "");
+    updateStreamingDom();
+    renderComposer();
+    return;
+  }
+  if (type === "reasoning.delta") {
+    chat.streaming.active = true;
+    chat.streaming.reasoning = (chat.streaming.reasoning || "") + (event.text || "");
+    updateStreamingDom();
+    return;
+  }
+  if (type === "assistant.message") {
+    const content = event.content || "";
+    const reasoning = chat.streaming && chat.streaming.reasoning ? chat.streaming.reasoning : null;
+    appendAssistantMessage(chat, content, reasoning);
+    chat.streaming = { active: false, content: "", reasoning: "" };
+    chat.status = null;
+    renderTranscript();
+    return;
+  }
+  if (type === "tool.start") {
+    chat.transcript.push({
+      id: localEntryId(), type: "tool",
+      call_id: event.call_id || localEntryId(),
+      name: event.name || "tool",
+      params: event.params || {},
+      status: "running", result: "",
+      created_at: Date.now() / 1000,
+    });
+    renderTranscript();
+    return;
+  }
+  if (type === "tool.end") {
+    const callId = event.call_id || "";
+    let entry = chat.transcript.find((e) => e.type === "tool" && e.call_id === callId);
+    if (!entry) {
+      entry = {
+        id: localEntryId(), type: "tool", call_id: callId,
+        name: event.name || "tool", params: event.params || {},
+        status: "running", result: "",
+      };
+      chat.transcript.push(entry);
+    }
+    entry.status = event.cancelled ? "cancelled" : (event.ok ? "ok" : "error");
+    entry.result = event.result == null ? "" : String(event.result);
+    entry.duration = event.duration;
+    renderTranscript();
+    return;
+  }
+  if (["permission.request", "choice.request", "input.request"].includes(type)) {
+    const req = { ...event, kind: type.split(".")[0] };
+    chat.pending = (chat.pending || []).filter((p) => p.id !== req.id).concat([req]);
+    renderPending(); renderComposer();
+    return;
+  }
+  if (type === "request.resolved") {
+    chat.pending = (chat.pending || []).filter((p) => p.id !== event.id);
+    renderPending(); renderComposer();
+    return;
+  }
+  if (type === "status") {
+    chat.status = { kind: event.kind, active: !!event.active, message: event.message || "", tool: event.tool };
+    updateStreamingDom();
+    renderComposer();
+    return;
+  }
+  if (type === "note") {
+    const level = event.level || "info";
+    const message = String(event.message || "");
+    chat.logs = (chat.logs || []).concat([{ level, message }]).slice(-300);
+    if (maybeNotice(chat, level, message)) renderTranscript();
+    return;
+  }
+  if (type === "panel") {
+    chat.transcript.push({
+      id: localEntryId(), type: "panel",
+      panel: event.panel || "box", title: event.title || "",
+      lines: event.lines || [], created_at: Date.now() / 1000,
+    });
+    renderTranscript();
+    return;
+  }
+  if (type === "usage") {
+    chat.last_usage = { usage: event.usage || {}, llm_calls: event.llm_calls };
+    return;
+  }
+  if (type === "state") {
+    chat.state = event.state || chat.state;
+    if (event.state && event.state.busy !== undefined && !chat.busy) chat.busy = !!event.state.busy;
+    renderHeader(); renderDrawer(); renderComposer();
+    return;
+  }
+  if (type === "turn.end") {
+    const cancelled = !!event.cancelled;
+    if (chat.streaming && (chat.streaming.content || chat.streaming.reasoning)) {
+      appendAssistantMessage(chat, chat.streaming.content || "", chat.streaming.reasoning || null);
+      const last = chat.transcript[chat.transcript.length - 1];
+      if (last && last.type === "message") last.interrupted = true;
+    }
+    chat.streaming = { active: false, content: "", reasoning: "" };
+    chat.busy = false;
+    chat.status = null;
+    chat.pending = [];
+    renderTranscript();
+    renderPending();
+    renderComposer();
+    refreshSessionsSafe();
+    if (cancelled) toast("Turn stopped");
+    return;
+  }
+  if (type === "error") {
+    chat.transcript.push({
+      id: localEntryId(), type: "notice", level: "error",
+      message: String(event.message || "protocol error"), created_at: Date.now() / 1000,
+    });
+    renderTranscript();
+    return;
+  }
+  if (type === "history.list") {
+    const lines = (event.rows || []).map((row) => {
+      if (Array.isArray(row)) return row.join("  ");
+      if (row && typeof row === "object") return `${row.turn ?? ""}  ${row.what ?? ""}  history_${row.history_file ?? 0}.json#${row.index ?? 0}`;
+      return String(row);
+    });
+    chat.transcript.push({
+      id: localEntryId(), type: "panel", panel: "box",
+      title: event.title || "Conversation history", lines,
+      created_at: Date.now() / 1000,
+    });
+    renderTranscript();
+    return;
+  }
+  if (type === "history.detail") {
+    const record = event.record || {};
+    const lines = [`Turn ${record.turn ?? "?"} (${record.what ?? "?"})`];
+    for (const msg of event.messages || []) {
+      lines.push(`\n[${msg.role || "?"}]`);
+      if (msg.content) lines.push(msg.content);
+    }
+    chat.transcript.push({
+      id: localEntryId(), type: "panel", panel: "box",
+      title: "History detail", lines, created_at: Date.now() / 1000,
+    });
+    renderTranscript();
+    return;
+  }
+  if (type === "shutdown") {
+    return;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// actions
+// ---------------------------------------------------------------------------
+
+let sessionsRefreshTimeout = null;
+function refreshSessionsSafe() {
+  if (sessionsRefreshTimeout) clearTimeout(sessionsRefreshTimeout);
+  sessionsRefreshTimeout = setTimeout(() => { loadSessions(); }, 350);
+}
+
+async function sendPromptText(text) {
+  const chat = store.chat;
+  if (!chat) return false;
+  if (!chat.connected) { toast("Not connected to mini-code", "error"); return false; }
+  try {
+    await api.prompt(chat.id, text);
+    return true;
+  } catch (err) {
+    toast(err.message, "error");
+    return false;
+  }
+}
+
+async function submitComposer() {
+  const input = els["composer-input"];
+  const text = input.value;
+  if (!text.trim()) return;
+  if (!store.chat) {
+    store.pendingDraft = text;
+    openNewChatModal();
+    return;
+  }
+  if (!store.chat.connected) { toast("Not connected to mini-code", "error"); return; }
+  input.value = "";
+  autoGrowInput();
+  renderComposer();
+  const ok = await sendPromptText(text);
+  if (!ok) {
+    input.value = text;
+    autoGrowInput();
+  }
+}
+
+async function resumeSession(session) {
+  if (!session) return;
+  const host = activeHost();
+  if (!host) return;
+  if (store.chat && store.chat.host_id === host.id && store.chat.mini_session_id === session.id) return;
+  const workdir = session.allowed_dir || host.workdir || (host.kind === "ssh" ? "~" : "");
+  toast("Opening session…");
+  try {
+    const snapshot = await api.openChat({
+      host_id: host.id,
+      workdir,
+      resume_session_id: session.id,
+      options: {},
+      ready_timeout: 15,
+    });
+    await attachSnapshot(snapshot);
+  } catch (err) {
+    toast(err.message, "error");
+  }
+}
+
+async function startEmptyNewChat() {
+  if (!store.chat) openNewChatModal();
+  else openNewChatModal();
+}
+
+// ---------------------------------------------------------------------------
+// global event wiring
+// ---------------------------------------------------------------------------
+
+function renderAll({ scroll = false } = {}) {
+  applyTheme();
+  renderHostSelect();
+  renderSessions();
+  renderHeader();
+  renderTransportBanner();
+  renderTranscript({ forceScroll: scroll });
+  renderPending();
+  renderComposer();
+  renderDrawer();
+}
+
+function bindEvents() {
+  els["new-chat-btn"].addEventListener("click", () => openNewChatModal());
+  els["host-select"].addEventListener("change", (e) => selectHost(e.target.value));
+  els["hosts-btn"].addEventListener("click", () => openHostsModal());
+  els["refresh-sessions"].addEventListener("click", () => loadSessions());
+  els["settings-btn"].addEventListener("click", () => openSettingsModal());
+  els["theme-toggle"].addEventListener("click", cycleTheme);
+  els["drawer-toggle"].addEventListener("click", () => {
+    if (!store.chat) return;
+    store.drawerOpen = !store.drawerOpen;
+    updateRefreshTimer();
+    renderDrawer();
+  });
+  els["drawer-close"].addEventListener("click", () => {
+    store.drawerOpen = false;
+    updateRefreshTimer();
+    renderDrawer();
+  });
+  els["drawer-refresh"].addEventListener("click", () => refreshStateSilent());
+  els["drawer-tabs"].addEventListener("click", (e) => {
+    const tab = e.target.closest("[data-tab]");
+    if (!tab) return;
+    store.drawerTab = tab.dataset.tab;
+    if (tab.dataset.tab !== "overview") refreshStateSilent();
+    renderDrawer();
+  });
+  els["sidebar-close"].addEventListener("click", () => {
+    els["sidebar"].classList.add("collapsed");
+  });
+  els["sidebar-open"].addEventListener("click", () => {
+    els["sidebar"].classList.remove("collapsed");
+    els["sidebar"].classList.add("open");
+    els["sidebar-scrim"].classList.remove("hidden");
+  });
+  els["sidebar-scrim"].addEventListener("click", () => {
+    els["sidebar"].classList.remove("open");
+    els["sidebar-scrim"].classList.add("hidden");
+  });
+  els["sessions-list"].addEventListener("click", (e) => {
+    const item = e.target.closest("[data-session-id]");
+    if (!item) return;
+    const session = store.sessions.find((s) => s.id === item.dataset.sessionId);
+    resumeSession(session);
+  });
+  els["transcript"].addEventListener("click", (e) => {
+    const suggest = e.target.closest("[data-suggest]");
+    if (suggest) {
+      els["composer-input"].value = suggest.dataset.suggest;
+      autoGrowInput(); renderComposer(); els["composer-input"].focus();
+      return;
+    }
+    if (e.target.closest('[data-action="new-chat"]')) { openNewChatModal(); return; }
+    const copy = e.target.closest(".copy-code");
+    if (copy) {
+      const code = copy.parentElement.querySelector("code");
+      copyText(code ? code.textContent : "");
+      return;
+    }
+    const toggle = e.target.closest("[data-tool-toggle]");
+    if (toggle) {
+      const callId = toggle.dataset.toolToggle;
+      if (store.openTools.has(callId)) store.openTools.delete(callId);
+      else store.openTools.add(callId);
+      const card = toggle.closest(".tool-card");
+      if (card) card.classList.toggle("open");
+    }
+  });
+  els["transcript"].addEventListener("scroll", () => {
+    const t = els["transcript"];
+    store.stickBottom = t.scrollHeight - t.scrollTop - t.clientHeight < 90;
+  });
+  els["pending-host"].addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-respond]");
+    if (!btn) return;
+    const card = btn.closest("[data-request]");
+    respondPending(btn.dataset.respond, card);
+  });
+  els["pending-host"].addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && e.target.matches("[data-input-field]")) {
+      e.preventDefault();
+      const card = e.target.closest("[data-request]");
+      respondPending("input", card);
+    }
+  });
+  els["composer-input"].addEventListener("input", () => { renderComposer(); });
+  els["composer-input"].addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+      e.preventDefault();
+      submitComposer();
+    }
+  });
+  els["send-btn"].addEventListener("click", submitComposer);
+  els["stop-btn"].addEventListener("click", async () => {
+    if (!store.chat) return;
+    try { await api.cancel(store.chat.id); toast("Stopping…"); }
+    catch (err) { toast(err.message, "error"); }
+  });
+  els["transport-banner"].addEventListener("click", async (e) => {
+    const action = e.target.closest("[data-banner-action]");
+    if (!action || !store.chat) return;
+    if (action.dataset.bannerAction === "reconnect") {
+      action.disabled = true;
+      try { await api.reconnect(store.chat.id); }
+      catch (err) { toast(err.message, "error"); action.disabled = false; }
+    }
+  });
+  els["modal-backdrop"].addEventListener("click", (e) => {
+    if (e.target === els["modal-backdrop"] || e.target.closest("[data-modal-close]")) {
+      closeModal();
+    }
+  });
+  window.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      if (!els["modal-backdrop"].classList.contains("hidden")) { closeModal(); return; }
+      if (store.drawerOpen) { store.drawerOpen = false; updateRefreshTimer(); renderDrawer(); return; }
+      if (els["sidebar"].classList.contains("open")) {
+        els["sidebar"].classList.remove("open");
+        els["sidebar-scrim"].classList.add("hidden");
+      }
+      return;
+    }
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+      e.preventDefault();
+      openNewChatModal();
+      return;
+    }
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "b") {
+      e.preventDefault();
+      els["sidebar"].classList.toggle("collapsed");
+    }
+  });
+}
+
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    toast("Copied", "ok");
+    return;
+  } catch { /* fall through */ }
+  const area = document.createElement("textarea");
+  area.value = text;
+  area.style.position = "fixed"; area.style.opacity = "0";
+  document.body.appendChild(area);
+  area.select();
+  try { document.execCommand("copy"); toast("Copied", "ok"); }
+  catch { toast("Copy failed", "error"); }
+  area.remove();
+}
+
+function showTokenError() {
+  document.body.innerHTML = `<div style="max-width:520px;margin:14vh auto;padding:24px;font-family:var(--font-sans);color:var(--text)">
+    <h1 style="font-size:20px;margin:0 0 10px">SuperAgent needs a launch token</h1>
+    <p style="color:var(--muted);line-height:1.6">Open the URL printed by <code>superagent --server-only</code> (it includes <code>?token=…</code>), or launch SuperAgent from its desktop entry point.</p>
+  </div>`;
+}
+
+async function boot() {
+  cacheEls();
+  applyTheme();
+  bindEvents();
+  if (!TOKEN) { showTokenError(); return; }
+  try {
+    store.state = await api.state();
+  } catch (err) {
+    toast(`Could not reach SuperAgent server: ${err.message}`, "error");
+    return;
+  }
+  els["app-version"].textContent = `v${store.state.version || ""}`;
+  const savedHost = localStorage.getItem("sa.host");
+  store.activeHostId = hosts().some((h) => h.id === savedHost)
+    ? savedHost
+    : (store.state.last_host && hosts().some((h) => h.id === store.state.last_host)
+      ? store.state.last_host : (hosts()[0] ? hosts()[0].id : null));
+  renderHostSelect();
+  renderAll();
+  loadSessions();
+  const savedChat = localStorage.getItem("sa.chat");
+  if (savedChat) {
+    try {
+      const snapshot = await api.chat(savedChat);
+      await attachSnapshot(snapshot);
+    } catch {
+      localStorage.removeItem("sa.chat");
+    }
+  }
+  // Refresh sessions when the window regains focus.
+  window.addEventListener("focus", () => { if (store.activeHostId) refreshSessionsSafe(); });
+}
+
+boot();

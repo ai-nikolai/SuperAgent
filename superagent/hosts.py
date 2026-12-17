@@ -1,0 +1,647 @@
+"""Host transports for running ``mini-code --protocol`` locally or over SSH.
+
+A host is just a recipe for spawning a bidirectional NDJSON stream to
+mini-code.  Both transports expose the same abstraction - a subprocess whose
+stdin is the command stream and whose stdout is the event stream - so the rest
+of SuperAgent is completely transport-agnostic.
+
+Remote SSH design
+-----------------
+* We use the system ``ssh`` binary with ``BatchMode=yes`` and connection
+  liveness options, plus a ControlMaster socket (shared, short-lived) so
+  multiple sessions to the same host reuse one TCP connection.
+* The remote command runs from the configured working directory with
+  ``--allowed-dir`` pointing at it.
+* How to invoke mini-code remotely is auto-detected once per host: an installed
+  ``mini-code`` script, an importable ``mini_code_cli`` module, or the uploaded
+  zero-dependency zipapp at ``~/.local/share/superagent/mini_code.pyz``.
+* Because mini-code has no runtime dependencies, installing it remotely is a
+  single file upload (``install_remote_zipapp``).
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+
+from . import config as config_mod
+
+WORKDIR_PLACEHOLDER = "__SUPERAGENT_WORKDIR__"
+_MARKER_MINI_CODE = "mini-code"
+_MARKER_NONE = "NONE"
+
+
+class HostError(RuntimeError):
+    """A host configuration, connection or remote bootstrap failure."""
+
+
+# ---------------------------------------------------------------------------
+# generic helpers
+# ---------------------------------------------------------------------------
+
+def host_workdir(host, workdir=None):
+    value = str(workdir or host.get("workdir")
+                or host.get("remote_working_dir") or "").strip()
+    if not value:
+        value = "~" if host.get("kind") == "ssh" else os.path.expanduser("~")
+    return value
+
+
+def expand_local_path(path):
+    return os.path.abspath(os.path.expanduser(str(path)))
+
+
+def build_mc_args(workdir=None, resume_session=None, options=None,
+                  host=None):
+    """Build mini-code CLI arguments for a protocol session.
+
+    ``workdir`` defaults to the placeholder token that the remote builder
+    expands to the shell-resolved working directory.
+    """
+    options = options or {}
+    args = ["--protocol", "--allowed-dir", workdir or WORKDIR_PLACEHOLDER]
+    if resume_session:
+        args += ["--restore-session", str(resume_session)]
+    flag_map = [
+        ("ask_permission", "--ask-permission"),
+        ("sudo", "--sudo"),
+        ("enable_shell", "--enable-shell"),
+        ("plan", "--plan"),
+        ("enable_subagents", "--enable-subagents"),
+        ("background", "--background"),
+        ("dynamic_todo_tracking", "--dynamic-todo-tracking"),
+        ("auto_mode", "--auto-mode"),
+        ("scratchpad", "--scratchpad"),
+        ("skills", "--skills"),
+        ("strict_verify", "--strict-verify"),
+        ("allow_nudge", "--allow-nudge"),
+    ]
+    for key, flag in flag_map:
+        if options.get(key):
+            args.append(flag)
+    if options.get("plan_strategy"):
+        args += ["--plan-strategy", str(options["plan_strategy"])]
+    if options.get("compaction_strategy"):
+        args += ["--compaction-strategy", str(options["compaction_strategy"])]
+    if options.get("model"):
+        args += ["--model", str(options["model"])]
+    if options.get("url"):
+        args += ["--url", str(options["url"])]
+    if options.get("api_key"):
+        args += ["--api-key", str(options["api_key"])]
+    if options.get("max_tokens") not in (None, ""):
+        args += ["--max-tokens", str(options["max_tokens"])]
+    extra = str(options.get("extra_args") or "").strip()
+    if extra:
+        args += shlex.split(extra)
+    host_extra = str((host or {}).get("extra_args") or "").strip()
+    if host_extra:
+        args += shlex.split(host_extra)
+    return args
+
+
+# ---------------------------------------------------------------------------
+# local transport
+# ---------------------------------------------------------------------------
+
+_PYTHON_CACHE = {}
+
+
+def _python_usable(path, min_version=(3, 10)):
+    if not path:
+        return False
+    try:
+        key = (path, min_version)
+        if key in _PYTHON_CACHE:
+            return _PYTHON_CACHE[key]
+        out = subprocess.run(
+            [path, "-c", "import sys; print('%d.%d' % sys.version_info[:2])"],
+            capture_output=True, text=True, timeout=5)
+        if out.returncode != 0:
+            _PYTHON_CACHE[key] = False
+            return False
+        major, minor = (int(x) for x in out.stdout.strip().split("."))
+        ok = (major, minor) >= min_version
+        _PYTHON_CACHE[key] = ok
+        return ok
+    except Exception:
+        _PYTHON_CACHE[key] = False
+        return False
+
+
+def pick_local_python(host=None):
+    configured = str((host or {}).get("python") or "").strip()
+    if configured:
+        resolved = shutil.which(os.path.expanduser(configured)) or configured
+        return resolved
+    if sys.version_info >= (3, 10):
+        return sys.executable
+    for candidate in ("python3.13", "python3.12", "python3.11", "python3.10",
+                      "python3"):
+        found = shutil.which(candidate)
+        if found and _python_usable(found):
+            return found
+    return sys.executable
+
+
+def resolve_local_source(host=None, config=None):
+    """Return a mini-code checkout path when one is available locally."""
+    candidates = []
+    if host and host.get("mini_code_source"):
+        candidates.append(host["mini_code_source"])
+    candidates.append(os.environ.get("MINI_CODE_PATH", ""))
+    if config:
+        candidates.append(config.get("mini_code_source", ""))
+    # Sibling checkout (development layout: .../SuperAgent + .../mini-code-cli)
+    repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    candidates.append(os.path.join(os.path.dirname(repo_root), "mini-code-cli"))
+    for candidate in candidates:
+        if not candidate:
+            continue
+        path = expand_local_path(candidate)
+        if os.path.isdir(os.path.join(path, "mini_code_cli")):
+            return path
+    return None
+
+
+def resolve_local_invocation(host, config=None):
+    """Return ``(argv_prefix, extra_env)`` for invoking mini-code locally."""
+    host = host or {}
+    python = pick_local_python(host)
+    env = {}
+    command = str(host.get("mini_code_command") or "").strip()
+    if command:
+        return shlex.split(command), env
+    source = resolve_local_source(host, config)
+    if source:
+        env["PYTHONPATH"] = source + (
+            os.pathsep + os.environ["PYTHONPATH"]
+            if os.environ.get("PYTHONPATH") else "")
+        return [python, "-m", "mini_code_cli"], env
+    found = shutil.which("mini-code")
+    if found:
+        return [found], env
+    # Last resort: let Python report a helpful ModuleNotFoundError if the
+    # package happens to be importable from the interpreter's environment.
+    return [python, "-m", "mini_code_cli"], env
+
+
+def _local_env(host, config):
+    env = dict(os.environ)
+    env["PYTHONUNBUFFERED"] = "1"
+    env["PYTHONIOENCODING"] = "utf-8"
+    env.update({str(k): str(v)
+                for k, v in (host.get("environment") or {}).items()})
+    command, extra = resolve_local_invocation(host, config)
+    if extra.get("PYTHONPATH"):
+        existing = env.get("PYTHONPATH")
+        env["PYTHONPATH"] = extra["PYTHONPATH"] + (
+            os.pathsep + existing if existing else "")
+    return env
+
+
+# ---------------------------------------------------------------------------
+# SSH transport
+# ---------------------------------------------------------------------------
+
+_REMOTE_SPEC_CACHE = {}
+_REMOTE_SPEC_LOCK = threading.Lock()
+
+
+def remote_zipapp_rel(host):
+    value = str((host or {}).get("remote_zipapp")
+                or config_mod.DEFAULT_REMOTE_ZIPAPP).strip()
+    if value.startswith("~/"):
+        value = value[2:]
+    elif value == "~":
+        value = ""
+    return value
+
+
+def remote_path_expr(host):
+    rel = remote_zipapp_rel(host)
+    if os.path.isabs(rel):
+        return shlex.quote(rel)
+    if not rel:
+        return '"$HOME"'
+    return '"$HOME"/' + shlex.quote(rel)
+
+
+def remote_workdir_expr(workdir):
+    value = str(workdir or "").strip()
+    if value == "~":
+        return '"$HOME"'
+    if value.startswith("~/"):
+        return '"$HOME"/' + shlex.quote(value[2:])
+    return shlex.quote(value)
+
+
+def _ssh_control_path(host):
+    target = str(host.get("ssh_target") or "")
+    port = str(host.get("port") or "")
+    identity = str(host.get("identity_file") or "")
+    digest = hashlib.sha1(
+        f"{target}|{port}|{identity}".encode("utf-8")).hexdigest()[:10]
+    base = "/tmp" if os.path.isdir("/tmp") else tempfile.gettempdir()
+    return os.path.join(base, f"superagent-ssh-{os.getuid()}-{digest}.sock")
+
+
+def ssh_base_command(host):
+    target = str(host.get("ssh_target") or "").strip()
+    if not target:
+        raise HostError("SSH host has no target (expected user@host or alias)")
+    command = [
+        "ssh", "-T",
+        "-o", "BatchMode=yes",
+        "-o", "ConnectTimeout=10",
+        "-o", "ServerAliveInterval=15",
+        "-o", "ServerAliveCountMax=3",
+    ]
+    control = _ssh_control_path(host)
+    command += [
+        "-o", "ControlMaster=auto",
+        "-o", f"ControlPath={control}",
+        "-o", "ControlPersist=60",
+    ]
+    port = host.get("port")
+    if port:
+        command += ["-p", str(int(port))]
+    identity = str(host.get("identity_file") or "").strip()
+    if identity:
+        command += ["-i", os.path.expanduser(identity)]
+    options = host.get("ssh_options") or ""
+    if isinstance(options, str):
+        command += shlex.split(options)
+    elif isinstance(options, (list, tuple)):
+        command += [str(item) for item in options]
+    command.append(target)
+    return command
+
+
+def _remote_spec_key(host):
+    return (
+        host.get("ssh_target"), host.get("port"), host.get("identity_file"),
+        host.get("ssh_options"), host.get("python"),
+        host.get("mini_code_command"), host.get("remote_zipapp"),
+    )
+
+
+def clear_remote_cache(host_id=None):
+    with _REMOTE_SPEC_LOCK:
+        if host_id is None:
+            _REMOTE_SPEC_CACHE.clear()
+            return
+        # Cache is keyed by fields; caller usually clears everything.
+        _REMOTE_SPEC_CACHE.clear()
+
+
+def _ssh_run(host, remote_script, timeout=20, input_data=None):
+    command = ssh_base_command(host) + [remote_script]
+    try:
+        return subprocess.run(
+            command, input=input_data, capture_output=True, timeout=timeout)
+    except FileNotFoundError as exc:
+        raise HostError("ssh executable not found on this machine") from exc
+    except subprocess.TimeoutExpired as exc:
+        raise HostError(
+            f"ssh to {host.get('ssh_target')} timed out after {timeout}s"
+        ) from exc
+
+
+def _probe_script(host):
+    zip_expr = remote_path_expr(host)
+    configured = str(host.get("python") or "").strip()
+    if configured:
+        pythons = shlex.quote(configured)
+    else:
+        pythons = "python3 python3.13 python3.12 python3.11 python3.10"
+    return "\n".join([
+        'export PATH="$HOME/.local/bin:/usr/local/bin:$PATH"',
+        'if command -v mini-code >/dev/null 2>&1; then echo mini-code; exit 0; fi',
+        f"for py in {pythons}; do",
+        '  if [ -x "$py" ] || command -v "$py" >/dev/null 2>&1; then',
+        '    if "$py" -c "import mini_code_cli" >/dev/null 2>&1; then',
+        '      printf "module:%s\\n" "$py"; exit 0',
+        '    fi',
+        f'    if [ -f {zip_expr} ]; then',
+        '      printf "zipapp:%s\\n" "$py"; exit 0',
+        '    fi',
+        '  fi',
+        'done',
+        'echo NONE',
+    ])
+
+
+def resolve_remote_spec(host, timeout=15, refresh=False):
+    """Determine how to invoke mini-code on an SSH host (cached)."""
+    custom = str(host.get("mini_code_command") or "").strip()
+    if custom:
+        return {"type": "custom", "command": custom}
+    key = _remote_spec_key(host)
+    with _REMOTE_SPEC_LOCK:
+        cached = _REMOTE_SPEC_CACHE.get(key)
+    if cached and not refresh:
+        return dict(cached)
+    result = _ssh_run(host, _probe_script(host), timeout=timeout)
+    output = (result.stdout or b"").decode("utf-8", "replace")
+    error = (result.stderr or b"").decode("utf-8", "replace")
+    if result.returncode != 0 and not output.strip():
+        raise HostError(
+            f"ssh probe failed ({result.returncode}): "
+            f"{(error or 'no output').strip()[:300]}")
+    marker = ""
+    for line in output.splitlines():
+        line = line.strip()
+        if line:
+            marker = line
+    if marker == _MARKER_NONE or not marker:
+        raise HostError(
+            f"mini-code was not found on {host.get('ssh_target')}. "
+            "Install it on the remote host or use 'Install mini-code' in "
+            "SuperAgent's Hosts panel.")
+    if marker == _MARKER_MINI_CODE:
+        spec = {"type": "mini-code", "command": "mini-code"}
+    elif marker.startswith("module:"):
+        spec = {"type": "module", "python": marker.split(":", 1)[1]}
+    elif marker.startswith("zipapp:"):
+        spec = {"type": "zipapp", "python": marker.split(":", 1)[1]}
+    else:
+        raise HostError(f"unexpected remote probe output: {marker[:200]}")
+    with _REMOTE_SPEC_LOCK:
+        _REMOTE_SPEC_CACHE[key] = dict(spec)
+    return spec
+
+
+def remote_spec_command(spec, host, args):
+    """Render the remote command + quoted args as a shell fragment."""
+    def quoted_args():
+        parts = []
+        for arg in args:
+            if arg == WORKDIR_PLACEHOLDER:
+                parts.append('"$WD"')
+            else:
+                parts.append(shlex.quote(str(arg)))
+        return " ".join(parts)
+    suffix = quoted_args()
+    if spec.get("type") in ("custom", "mini-code"):
+        base = spec.get("command") or "mini-code"
+        return f"{base} {suffix}".strip()
+    python = shlex.quote(spec.get("python") or "python3")
+    if spec.get("type") == "module":
+        return f"{python} -m mini_code_cli {suffix}".strip()
+    if spec.get("type") == "zipapp":
+        return f"{python} {remote_path_expr(host)} {suffix}".strip()
+    raise HostError(f"unknown remote mini-code invocation {spec!r}")
+
+
+def _remote_env_prefix(host):
+    parts = []
+    for key, value in (host.get("environment") or {}).items():
+        parts.append(f"export {key}={shlex.quote(str(value))}")
+    return "; ".join(parts)
+
+
+def _remote_script(host, spec, workdir, mc_args):
+    expr = remote_workdir_expr(workdir)
+    lines = [
+        f"WD={expr}",
+        'cd "$WD" || exit 1',
+        'export PATH="$HOME/.local/bin:/usr/local/bin:$PATH"',
+    ]
+    env_prefix = _remote_env_prefix(host)
+    if env_prefix:
+        lines.append(env_prefix)
+    lines.append(f"exec {remote_spec_command(spec, host, mc_args)}")
+    return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------
+# unified spawn / probe / session listing
+# ---------------------------------------------------------------------------
+
+def spawn_spec(host, config, workdir=None, resume_session=None, options=None):
+    """Return subprocess spec for a protocol session on ``host``."""
+    workdir = host_workdir(host, workdir)
+    if host.get("kind") == "local":
+        resolved_workdir = expand_local_path(workdir)
+        argv, _extra = resolve_local_invocation(host, config)
+        args = build_mc_args(resolved_workdir, resume_session=resume_session,
+                             options=options, host=host)
+        cmd = list(argv) + args
+        return {
+            "kind": "local",
+            "cmd": cmd,
+            "env": _local_env(host, config),
+            "cwd": resolved_workdir,
+            "workdir": resolved_workdir,
+            "display": " ".join(shlex.quote(x) for x in cmd),
+            "remote_spec": None,
+        }
+    if host.get("kind") == "ssh":
+        spec = resolve_remote_spec(host)
+        args = build_mc_args(WORKDIR_PLACEHOLDER,
+                             resume_session=resume_session,
+                             options=options, host=host)
+        script = _remote_script(host, spec, workdir, args)
+        cmd = ssh_base_command(host) + [script]
+        return {
+            "kind": "ssh",
+            "cmd": cmd,
+            "env": None,
+            "cwd": None,
+            "workdir": workdir,
+            "display": f"ssh {host.get('ssh_target')} ({spec.get('type')})",
+            "remote_spec": spec,
+        }
+    raise HostError(f"unknown host kind {host.get('kind')!r}")
+
+
+def probe_host(host, config, timeout=20):
+    """Test a host and return a diagnostic dict ``{ok, detail, command}``."""
+    try:
+        workdir = host_workdir(host)
+        if host.get("kind") == "local":
+            resolved_workdir = expand_local_path(workdir)
+            argv, _ = resolve_local_invocation(host, config)
+            if not os.path.isdir(resolved_workdir):
+                return {"ok": False,
+                        "detail": f"working directory does not exist: {resolved_workdir}"}
+            executable = argv[0]
+            if os.path.sep in executable:
+                if not os.path.isfile(executable):
+                    return {"ok": False, "detail": f"interpreter not found: {executable}"}
+            elif shutil.which(executable) is None:
+                return {"ok": False, "detail": f"command not found: {executable}"}
+            command = " ".join(shlex.quote(x) for x in argv)
+            result = subprocess.run(
+                argv + ["--help"], capture_output=True, text=True,
+                env=_local_env(host, config), cwd=resolved_workdir, timeout=timeout)
+            if result.returncode != 0:
+                detail = (result.stderr or result.stdout or "").strip()[:400]
+                return {"ok": False,
+                        "detail": f"mini-code failed to start: {detail or result.returncode}"}
+            return {"ok": True,
+                    "detail": f"local mini-code ready in {resolved_workdir}",
+                    "command": command}
+        if host.get("kind") == "ssh":
+            spec = resolve_remote_spec(host, timeout=timeout, refresh=True)
+            script = "\n".join([
+                f"WD={remote_workdir_expr(workdir)}",
+                'cd "$WD" || exit 1',
+                'export PATH="$HOME/.local/bin:/usr/local/bin:$PATH"',
+                f"exec {remote_spec_command(spec, host, ['--help'])}",
+            ])
+            result = _ssh_run(host, script, timeout=timeout)
+            if result.returncode != 0:
+                detail = (result.stderr or result.stdout or b"").decode(
+                    "utf-8", "replace").strip()[:400]
+                return {"ok": False,
+                        "detail": f"mini-code failed on remote host: {detail or result.returncode}"}
+            if spec.get("type") == "custom":
+                command = spec.get("command")
+            elif spec.get("type") == "mini-code":
+                command = "mini-code"
+            elif spec.get("type") == "module":
+                command = f"{spec.get('python')} -m mini_code_cli"
+            else:
+                command = f"{spec.get('python')} {remote_path_expr(host)}"
+            return {"ok": True,
+                    "detail": f"connected to {host.get('ssh_target')}; mini-code ready",
+                    "command": command}
+        return {"ok": False, "detail": "unknown host kind"}
+    except HostError as exc:
+        return {"ok": False, "detail": str(exc)}
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "detail": f"timed out after {timeout}s"}
+    except Exception as exc:  # noqa: BLE001 - diagnostics should not crash
+        return {"ok": False, "detail": f"{type(exc).__name__}: {exc}"}
+
+
+def list_host_sessions(host, config, workdir=None, timeout=25):
+    """Run ``mini-code --list-sessions`` on a host and return sessions."""
+    workdir = host_workdir(host, workdir)
+    extra_args = shlex.split(str(host.get("extra_args") or "").strip())
+    if host.get("kind") == "local":
+        resolved_workdir = expand_local_path(workdir)
+        argv, _ = resolve_local_invocation(host, config)
+        cmd = argv + ["--list-sessions", "--allowed-dir", resolved_workdir] + extra_args
+        try:
+            result = subprocess.run(
+                cmd, capture_output=True, text=True,
+                env=_local_env(host, config), cwd=resolved_workdir,
+                timeout=timeout)
+        except FileNotFoundError as exc:
+            raise HostError(f"mini-code command not found: {argv[0]}") from exc
+        except subprocess.TimeoutExpired as exc:
+            raise HostError("listing sessions timed out") from exc
+        if result.returncode != 0:
+            detail = (result.stderr or result.stdout or "").strip()[:500]
+            raise HostError(f"could not list sessions: {detail or result.returncode}")
+        return _parse_session_list(result.stdout)
+    if host.get("kind") == "ssh":
+        spec = resolve_remote_spec(host)
+        args = ["--list-sessions", "--allowed-dir", WORKDIR_PLACEHOLDER] + extra_args
+        script = _remote_script(host, spec, workdir, args)
+        result = _ssh_run(host, script, timeout=timeout)
+        if result.returncode != 0:
+            detail = (result.stderr or result.stdout or b"").decode(
+                "utf-8", "replace").strip()[:500]
+            raise HostError(f"could not list remote sessions: {detail or result.returncode}")
+        return _parse_session_list(result.stdout.decode("utf-8", "replace"))
+    raise HostError("unknown host kind")
+
+
+def _parse_session_list(output):
+    text = (output or "").strip()
+    if not text:
+        return []
+    # The CLI prints one JSON object; tolerate stray preceding log lines by
+    # taking the last line that parses as JSON.
+    data = None
+    for line in reversed(text.splitlines()):
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            data = json.loads(line)
+            break
+        except ValueError:
+            continue
+    if not isinstance(data, dict):
+        try:
+            data = json.loads(text)
+        except ValueError as exc:
+            raise HostError("could not parse session list from mini-code") from exc
+    if not isinstance(data, dict):
+        raise HostError("unexpected session list payload")
+    sessions = data.get("sessions")
+    return sessions if isinstance(sessions, list) else []
+
+
+# ---------------------------------------------------------------------------
+# remote bootstrap: zero-dependency zipapp
+# ---------------------------------------------------------------------------
+
+def build_mini_code_zipapp(source_root):
+    """Package a mini-code checkout into a runnable Python zipapp (bytes)."""
+    source_root = os.path.abspath(os.path.expanduser(str(source_root)))
+    package = os.path.join(source_root, "mini_code_cli")
+    if not os.path.isdir(package):
+        raise HostError(
+            f"mini-code source checkout not found at {source_root} "
+            "(set mini_code_source on the host or MINI_CODE_PATH)")
+    import zipapp
+    with tempfile.TemporaryDirectory(prefix="superagent-zipapp-") as tmp:
+        staging = os.path.join(tmp, "app")
+        os.makedirs(staging)
+        shutil.copytree(
+            package, os.path.join(staging, "mini_code_cli"),
+            ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo"))
+        out = os.path.join(tmp, "mini_code.pyz")
+        zipapp.create_archive(
+            staging, target=out, interpreter="/usr/bin/env python3",
+            main="mini_code_cli.agent_loop:main", compressed=True)
+        with open(out, "rb") as handle:
+            return handle.read()
+
+
+def find_local_mini_code_source(host=None, config=None):
+    return resolve_local_source(host, config)
+
+
+def install_remote_zipapp(host, config, timeout=60):
+    """Build the zipapp locally and upload it to an SSH host."""
+    if host.get("kind") != "ssh":
+        raise HostError("only SSH hosts need the remote zipapp")
+    source = find_local_mini_code_source(host, config)
+    if not source:
+        raise HostError(
+            "no local mini-code checkout found to package (set mini_code_source "
+            "on the host or MINI_CODE_PATH)")
+    payload = build_mini_code_zipapp(source)
+    zip_expr = remote_path_expr(host)
+    script = (
+        f'ZIP={zip_expr}\n'
+        'mkdir -p "$(dirname "$ZIP")" || exit 1\n'
+        'cat > "$ZIP" || exit 1\n'
+        'chmod 0644 "$ZIP" || true\n'
+        'printf "uploaded %s bytes\\n" "$(wc -c < "$ZIP" | tr -d \' \')"\n'
+    )
+    result = _ssh_run(host, script, timeout=timeout, input_data=payload)
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout or b"").decode(
+            "utf-8", "replace").strip()[:400]
+        raise HostError(f"upload failed: {detail or result.returncode}")
+    clear_remote_cache(host.get("id"))
+    probe = probe_host(host, config)
+    if not probe.get("ok"):
+        raise HostError(
+            "uploaded, but remote mini-code did not start: " + probe.get("detail", ""))
+    return {"ok": True, "bytes": len(payload), "source": source,
+            "detail": probe.get("detail", "uploaded"), "command": probe.get("command")}

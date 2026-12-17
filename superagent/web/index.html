@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SuperAgent</title>
+  <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+<div id="app" class="app">
+  <aside class="sidebar" id="sidebar">
+    <div class="sidebar-head">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">◈</span>
+        <span class="brand-name">SuperAgent</span>
+      </div>
+      <button class="icon-btn" id="sidebar-close" title="Hide sidebar" aria-label="Hide sidebar">‹</button>
+    </div>
+    <button class="new-chat-btn" id="new-chat-btn"><span class="plus">+</span> New session</button>
+    <div class="host-row">
+      <div class="host-field">
+        <label for="host-select">HOST</label>
+        <select id="host-select" title="Active host"></select>
+      </div>
+      <button class="icon-btn" id="hosts-btn" title="Manage hosts" aria-label="Manage hosts">⚙</button>
+    </div>
+    <div class="sessions-head">
+      <span>SESSIONS</span>
+      <button class="icon-btn tiny" id="refresh-sessions" title="Refresh sessions" aria-label="Refresh sessions">↻</button>
+    </div>
+    <div class="sessions-list" id="sessions-list"></div>
+    <div class="sidebar-foot">
+      <button class="ghost-btn" id="settings-btn" disabled title="Open a session to change settings">Session settings</button>
+      <span class="version" id="app-version"></span>
+    </div>
+  </aside>
+  <div class="sidebar-scrim hidden" id="sidebar-scrim"></div>
+
+  <main class="main">
+    <header class="topbar">
+      <button class="icon-btn mobile-only" id="sidebar-open" title="Sessions" aria-label="Sessions">☰</button>
+      <div class="topbar-title">
+        <div class="chat-title" id="chat-title">SuperAgent</div>
+        <div class="chat-meta" id="chat-meta"></div>
+      </div>
+      <div class="topbar-actions">
+        <div class="context-meter hidden" id="context-meter" title="Context window usage">
+          <div class="meter-track"><div class="meter-fill" id="context-fill"></div></div>
+          <span id="context-percent">–</span>
+        </div>
+        <button class="ghost-btn" id="drawer-toggle" title="Session context" disabled>Context</button>
+        <button class="icon-btn" id="theme-toggle" title="Toggle theme" aria-label="Toggle theme">◐</button>
+      </div>
+    </header>
+
+    <div class="transport-banner hidden" id="transport-banner"></div>
+
+    <div class="workspace">
+      <section class="chat-pane">
+        <div class="transcript" id="transcript"></div>
+        <div class="composer-wrap">
+          <div class="pending-host hidden" id="pending-host"></div>
+          <div class="composer" id="composer">
+            <textarea id="composer-input" rows="1" placeholder="Message mini-code…  (/help for commands)" spellcheck="false" autocomplete="off"></textarea>
+            <div class="composer-bar">
+              <div class="composer-hint" id="composer-status"></div>
+              <div class="composer-buttons">
+                <button class="ghost-btn hidden" id="queue-btn" title="Queue this message for after the current turn">Send</button>
+                <button class="stop-btn hidden" id="stop-btn" title="Stop the current turn">■ Stop</button>
+                <button class="primary-btn send-btn" id="send-btn" title="Send (Enter)">Send</button>
+              </div>
+            </div>
+          </div>
+          <div class="composer-foot">Enter to send · Shift+Enter for a new line · sessions stay on their host</div>
+        </div>
+      </section>
+
+      <aside class="drawer hidden" id="drawer">
+        <div class="drawer-head">
+          <div class="drawer-tabs" id="drawer-tabs">
+            <button data-tab="overview" class="tab active">Overview</button>
+            <button data-tab="plan" class="tab">Plan</button>
+            <button data-tab="todos" class="tab">Todos</button>
+            <button data-tab="tasks" class="tab">Tasks</button>
+          </div>
+          <button class="icon-btn tiny" id="drawer-refresh" title="Refresh state" aria-label="Refresh state">↻</button>
+          <button class="icon-btn tiny" id="drawer-close" title="Close context" aria-label="Close context">✕</button>
+        </div>
+        <div class="drawer-body" id="drawer-body"></div>
+      </aside>
+    </div>
+  </main>
+</div>
+
+<div class="modal-backdrop hidden" id="modal-backdrop">
+  <div class="modal" id="modal" role="dialog" aria-modal="true"></div>
+</div>
+<div class="toast-stack" id="toast-stack"></div>
+<script type="module" src="/static/app.js"></script>
+</body>
+</html>

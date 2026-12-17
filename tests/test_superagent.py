@@ -1,0 +1,718 @@
+"""SuperAgent backend tests: protocol, hosts (local + fake SSH), server."""
+import json
+import os
+import shutil
+import stat
+import sys
+import tempfile
+import threading
+import time
+import unittest
+import urllib.error
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+from superagent import config as config_mod
+from superagent import hosts as hosts_mod
+from superagent.manager import Manager
+from superagent.server import start_server
+
+
+class MockLLM:
+    """OpenAI-compatible streaming mock with scripted turns."""
+
+    def __init__(self, responses):
+        self.responses = list(responses)
+        self.requests = []
+        self.lock = threading.Lock()
+        outer = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                return
+
+            def do_GET(self):
+                body = json.dumps({"data": [{"id": "mock-model"}]}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", 0))
+                payload = json.loads(self.rfile.read(length) or b"{}")
+                with outer.lock:
+                    outer.requests.append(payload)
+                    index = min(len(outer.requests) - 1,
+                                len(outer.responses) - 1)
+                    scripted = outer.responses[index]
+                if callable(scripted):
+                    scripted(self, payload)
+                else:
+                    self.stream_scripted(scripted)
+
+            def stream_scripted(self, scripted):
+                if scripted.get("kind") == "tool_call":
+                    chunks = [
+                        {"choices": [{"delta": {"tool_calls": [{
+                            "index": 0,
+                            "id": scripted.get("call_id", "call-1"),
+                            "type": "function",
+                            "function": {
+                                "name": scripted["name"],
+                                "arguments": scripted["arguments"],
+                            },
+                        }]}, "finish_reason": None}]},
+                        {"choices": [{"delta": {},
+                                      "finish_reason": "tool_calls"}]},
+                        {"usage": {"prompt_tokens": 10,
+                                   "completion_tokens": 2,
+                                   "total_tokens": 12}, "choices": []},
+                    ]
+                else:
+                    text = scripted.get("text", "")
+                    chunks = [
+                        {"choices": [{"delta": {"content": text},
+                                      "finish_reason": None}]},
+                        {"choices": [{"delta": {},
+                                      "finish_reason": "stop"}]},
+                        {"usage": {"prompt_tokens": 6,
+                                   "completion_tokens": 3,
+                                   "total_tokens": 9}, "choices": []},
+                    ]
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                for chunk in chunks:
+                    self.wfile.write(
+                        ("data: " + json.dumps(chunk) + "\n\n").encode())
+                    self.wfile.flush()
+                self.wfile.write(b"data: [DONE]\n\n")
+                self.wfile.flush()
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server.daemon_threads = True
+        self.port = self.server.server_address[1]
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    @property
+    def url(self):
+        return f"http://127.0.0.1:{self.port}"
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+def collect_until(chat, predicate, timeout=15.0, start_index=0):
+    inbox, _ = chat.subscribe()
+    events = []
+    try:
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            try:
+                event = inbox.get(timeout=0.2)
+            except Exception:
+                continue
+            events.append(event)
+            if predicate(event):
+                return events
+        raise AssertionError(
+            "timed out; saw " + str([e.get("type") for e in events]))
+    finally:
+        chat.unsubscribe(inbox)
+
+
+class SuperAgentBase(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="superagent-test-")
+        self.old_home = os.environ.get("SUPERAGENT_HOME")
+        self.old_mini_path = os.environ.get("MINI_CODE_PATH")
+        os.environ["SUPERAGENT_HOME"] = os.path.join(self.tmp, "home")
+        # Ensure the sibling mini-code checkout is found for local tests.
+        sibling = os.path.join(
+            os.path.dirname(os.path.dirname(os.path.dirname(
+                os.path.abspath(__file__)))),
+            "mini-code-cli")
+        if os.path.isdir(os.path.join(sibling, "mini_code_cli")):
+            os.environ["MINI_CODE_PATH"] = sibling
+        self.cache = os.path.join(self.tmp, "cache")
+        self.llm = None
+        self.manager = None
+
+    def tearDown(self):
+        if self.manager is not None:
+            try:
+                self.manager.close_all()
+            except Exception:
+                pass
+        if self.llm is not None:
+            self.llm.close()
+        if self.old_home is None:
+            os.environ.pop("SUPERAGENT_HOME", None)
+        else:
+            os.environ["SUPERAGENT_HOME"] = self.old_home
+        if self.old_mini_path is None:
+            os.environ.pop("MINI_CODE_PATH", None)
+        else:
+            os.environ["MINI_CODE_PATH"] = self.old_mini_path
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def local_manager(self):
+        self.manager = Manager()
+        self.manager.upsert_host({
+            "id": "local", "kind": "local", "workdir": self.tmp,
+            "extra_args": f"--cache-dir {self.cache}",
+        })
+        return self.manager
+
+    def chat_options(self, **extra):
+        options = {"model": "mock-model", "url": self.llm.url,
+                   "auto_mode": True}
+        options.update(extra)
+        return options
+
+
+class HostBuilderTest(SuperAgentBase):
+    def test_build_mc_args(self):
+        args = hosts_mod.build_mc_args(
+            "/tmp/project", resume_session="sid",
+            options={"ask_permission": True, "enable_shell": True,
+                     "plan": True, "auto_mode": True, "model": "m",
+                     "url": "http://x", "extra_args": "--verbose"},
+            host={"extra_args": "--compaction-strategy predict-files"})
+        self.assertEqual(args[:4],
+                         ["--protocol", "--allowed-dir", "/tmp/project",
+                          "--restore-session"])
+        self.assertIn("--ask-permission", args)
+        self.assertIn("--enable-shell", args)
+        self.assertIn("--plan", args)
+        self.assertIn("--auto-mode", args)
+        self.assertIn("--verbose", args)
+        self.assertIn("predict-files", args)
+
+    def test_ssh_command_options_and_remote_spec_rendering(self):
+        host = {
+            "id": "h", "kind": "ssh", "ssh_target": "me@example.com",
+            "port": 2222, "identity_file": "~/.ssh/key",
+            "ssh_options": "-o ProxyJump=bastion",
+            "environment": {"FOO": "a b"},
+            "remote_zipapp": ".local/share/superagent/mini_code.pyz",
+        }
+        base = hosts_mod.ssh_base_command(host)
+        self.assertEqual(base[0], "ssh")
+        self.assertIn("BatchMode=yes", base)
+        self.assertIn("ServerAliveInterval=15", base)
+        self.assertIn("2222", base)
+        self.assertIn(os.path.expanduser("~/.ssh/key"), base)
+        self.assertIn("ProxyJump=bastion", base)
+        self.assertEqual(base[-1], "me@example.com")
+        module_spec = {"type": "module", "python": "python3.12"}
+        cmd = hosts_mod.remote_spec_command(
+            module_spec, host,
+            ["--protocol", "--allowed-dir", hosts_mod.WORKDIR_PLACEHOLDER,
+             "some value"])
+        self.assertIn("python3.12 -m mini_code_cli", cmd)
+        self.assertIn('"$WD"', cmd)
+        self.assertIn("'some value'", cmd)
+        zip_spec = {"type": "zipapp", "python": "python3"}
+        cmd = hosts_mod.remote_spec_command(
+            zip_spec, host, ["--protocol", "--allowed-dir",
+                             hosts_mod.WORKDIR_PLACEHOLDER])
+        self.assertIn('"$HOME"/.local/share/superagent/mini_code.pyz', cmd)
+
+    def test_build_zipapp_runs(self):
+        source = hosts_mod.resolve_local_source()
+        if not source:
+            self.skipTest("mini-code checkout not available")
+        payload = hosts_mod.build_mini_code_zipapp(source)
+        self.assertGreater(len(payload), 1000)
+        path = os.path.join(self.tmp, "mini_code.pyz")
+        with open(path, "wb") as handle:
+            handle.write(payload)
+        result = __import__("subprocess").run(
+            [sys.executable, path, "--list-sessions", "--cache-dir",
+             os.path.join(self.tmp, "empty-cache")],
+            capture_output=True, text=True, timeout=20)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["sessions"], [])
+
+
+class ChatFlowTest(SuperAgentBase):
+    def test_streaming_settings_and_sessions(self):
+        self.llm = MockLLM([{"text": "Hello from SuperAgent"}])
+        manager = self.local_manager()
+        snapshot = manager.open_chat({
+            "host_id": "local", "workdir": self.tmp,
+            "options": self.chat_options(),
+        })
+        chat = manager.get_chat(snapshot["id"])
+        self.assertEqual(snapshot["transport"]["status"], "connected")
+        self.assertTrue(snapshot["mini_session_id"])
+        # Subscribe before prompting so no event is missed.
+        inbox, snap = chat.subscribe()
+        try:
+            self.assertIn("transcript", snap)
+            chat.send_prompt("hi")
+            events = []
+            deadline = time.time() + 12
+            got_end = False
+            got_state = False
+            while time.time() < deadline:
+                try:
+                    event = inbox.get(timeout=0.2)
+                except Exception:
+                    continue
+                events.append(event)
+                if event.get("type") == "turn.end":
+                    got_end = True
+                if event.get("type") == "state":
+                    got_state = True
+                if got_end and got_state:
+                    break
+            self.assertTrue(got_end and got_state,
+                            [e.get("type") for e in events])
+            types = [e["type"] for e in events]
+            self.assertIn("user.message", types)
+            self.assertIn("assistant.delta", types)
+            self.assertIn("assistant.message", types)
+            final = chat.snapshot()
+            messages = [e for e in final["transcript"]
+                        if e["type"] == "message"]
+            self.assertEqual([m["role"] for m in messages],
+                             ["user", "assistant"])
+            self.assertEqual(messages[0]["content"], "hi")
+            self.assertEqual(messages[1]["content"],
+                             "Hello from SuperAgent")
+            self.assertEqual(final["state"]["usage"]["total_tokens"], 9)
+            self.assertEqual(final["title"], "hi")
+            # Streaming was requested from the model server.
+            self.assertTrue(self.llm.requests[0].get("stream"))
+        finally:
+            chat.unsubscribe(inbox)
+        # Settings round-trip.
+        settings = chat.get_settings()
+        self.assertTrue(any(row["name"] == "verbose" for row in settings))
+        result = chat.set_settings({"verbose": "on"})
+        self.assertTrue(result["ok"])
+        # Session listing includes workdir metadata for restoring.
+        sessions = manager.list_sessions("local", self.tmp)
+        found = [s for s in sessions
+                 if s["id"] == snapshot["mini_session_id"]]
+        self.assertTrue(found)
+        self.assertEqual(os.path.realpath(found[0]["allowed_dir"]),
+                         os.path.realpath(self.tmp))
+        # Restoring a session works and keeps the transcript.
+        restored_snapshot = manager.open_chat({
+            "host_id": "local", "workdir": self.tmp,
+            "resume_session_id": snapshot["mini_session_id"],
+            "options": {},
+        })
+        self.assertTrue(restored_snapshot["state"]["restored"])
+        restored = manager.get_chat(restored_snapshot["id"])
+        contents = [e.get("content") for e in restored.transcript
+                    if e.get("type") == "message"]
+        self.assertIn("hello from superagent", " ".join(contents).lower())
+        manager.close_chat(snapshot["id"])
+        manager.close_chat(restored_snapshot["id"])
+
+    def test_permission_allow_and_deny(self):
+        target = os.path.join(self.tmp, "hello.txt")
+        self.llm = MockLLM([
+            {"kind": "tool_call", "call_id": "c1", "name": "write_file",
+             "arguments": json.dumps({"file_path": target,
+                                      "content": "hi there"})},
+            {"text": "finished"},
+        ])
+        manager = self.local_manager()
+        snapshot = manager.open_chat({
+            "host_id": "local", "workdir": self.tmp,
+            "options": self.chat_options(ask_permission=True),
+        })
+        chat = manager.get_chat(snapshot["id"])
+        inbox, _ = chat.subscribe()
+        try:
+            chat.send_prompt("write the file")
+            deadline = time.time() + 12
+            request = None
+            events = []
+            while time.time() < deadline and request is None:
+                try:
+                    event = inbox.get(timeout=0.2)
+                except Exception:
+                    continue
+                events.append(event)
+                if event.get("type") == "permission.request":
+                    request = event
+            self.assertIsNotNone(request)
+            self.assertEqual(request["name"], "write_file")
+            self.assertEqual(request["params"]["file_path"], target)
+            chat.respond(request["id"], True)
+            deadline = time.time() + 12
+            done = False
+            while time.time() < deadline and not done:
+                try:
+                    event = inbox.get(timeout=0.2)
+                except Exception:
+                    continue
+                events.append(event)
+                if event.get("type") == "turn.end":
+                    done = True
+            self.assertTrue(done)
+            with open(target, "r", encoding="utf-8") as handle:
+                self.assertEqual(handle.read(), "hi there")
+            tools = [e for e in chat.transcript if e["type"] == "tool"]
+            self.assertTrue(any(t["name"] == "write_file"
+                                and t["status"] == "ok" for t in tools))
+        finally:
+            chat.unsubscribe(inbox)
+            manager.close_chat(snapshot["id"])
+
+    def test_cancel_and_reconnect(self):
+        release = threading.Event()
+
+        def slow(handler, payload):
+            handler.send_response(200)
+            handler.send_header("Content-Type", "text/event-stream")
+            handler.end_headers()
+            try:
+                handler.wfile.write(
+                    b'data: {"choices":[{"delta":{"content":"partial"}}]}\n\n')
+                handler.wfile.flush()
+                release.wait(8)
+            except Exception:
+                pass
+
+        self.llm = MockLLM([slow, {"text": "after cancel"}])
+        manager = self.local_manager()
+        snapshot = manager.open_chat({
+            "host_id": "local", "workdir": self.tmp,
+            "options": self.chat_options(),
+        })
+        chat = manager.get_chat(snapshot["id"])
+        inbox, _ = chat.subscribe()
+        try:
+            chat.send_prompt("slow please")
+            deadline = time.time() + 10
+            saw_delta = False
+            while time.time() < deadline and not saw_delta:
+                try:
+                    event = inbox.get(timeout=0.2)
+                except Exception:
+                    continue
+                if event.get("type") == "assistant.delta":
+                    saw_delta = True
+            self.assertTrue(saw_delta)
+            chat.send_cancel()
+            deadline = time.time() + 6
+            cancelled = False
+            while time.time() < deadline and not cancelled:
+                try:
+                    event = inbox.get(timeout=0.2)
+                except Exception:
+                    continue
+                if event.get("type") == "turn.end" and event.get("cancelled"):
+                    cancelled = True
+            self.assertTrue(cancelled)
+            release.set()
+            # Wait for the state event after the cancelled turn.
+            deadline = time.time() + 5
+            while time.time() < deadline:
+                try:
+                    event = inbox.get(timeout=0.2)
+                except Exception:
+                    continue
+                if event.get("type") == "state":
+                    break
+            # Session survives and answers the next prompt.
+            chat.send_prompt("next")
+            deadline = time.time() + 10
+            got_final = False
+            while time.time() < deadline and not got_final:
+                try:
+                    event = inbox.get(timeout=0.2)
+                except Exception:
+                    continue
+                if (event.get("type") == "assistant.message"
+                        and event.get("content") == "after cancel"):
+                    got_final = True
+            self.assertTrue(got_final)
+            deadline = time.time() + 8
+            while time.time() < deadline:
+                try:
+                    event = inbox.get(timeout=0.2)
+                except Exception:
+                    continue
+                if event.get("type") == "turn.end":
+                    break
+            # Now kill the transport; the manager must auto-reconnect with
+            # --restore-session and keep the transcript.
+            session_id = chat.mini_session_id
+            chat.connection._process.kill()
+            deadline = time.time() + 16
+            reconnected = False
+            while time.time() < deadline and not reconnected:
+                try:
+                    event = inbox.get(timeout=0.2)
+                except Exception:
+                    continue
+                if event.get("type") == "ready":
+                    reconnected = True
+            self.assertTrue(reconnected)
+            self.assertEqual(chat.mini_session_id, session_id)
+            self.assertTrue(chat.connected)
+            contents = [e.get("content") for e in chat.transcript
+                        if e.get("type") == "message"]
+            self.assertIn("after cancel", contents)
+        finally:
+            release.set()
+            chat.unsubscribe(inbox)
+            manager.close_chat(snapshot["id"])
+
+
+class FakeSshTest(SuperAgentBase):
+    def setUp(self):
+        super().setUp()
+        self.remote_home = os.path.join(self.tmp, "remote-home")
+        os.makedirs(os.path.join(self.remote_home, "project"))
+        fake_bin = os.path.join(self.tmp, "bin")
+        os.makedirs(fake_bin)
+        ssh_path = os.path.join(fake_bin, "ssh")
+        with open(ssh_path, "w", encoding="utf-8") as handle:
+            handle.write(
+                "#!/bin/sh\n"
+                "while [ $# -gt 0 ]; do\n"
+                "  case \"$1\" in\n"
+                "    -T) shift ;;\n"
+                "    -o|-p|-i) shift 2 ;;\n"
+                "    -*) shift ;;\n"
+                "    *) shift; break ;;\n"
+                "  esac\n"
+                "done\n"
+                "export HOME=\"$FAKE_SSH_HOME\"\n"
+                "export PATH=\"/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin\"\n"
+                "exec sh -c \"$*\"\n")
+        os.chmod(ssh_path, 0o755)
+        self.old_path = os.environ.get("PATH")
+        self.old_fake_home = os.environ.get("FAKE_SSH_HOME")
+        os.environ["PATH"] = fake_bin + os.pathsep + (self.old_path or "")
+        os.environ["FAKE_SSH_HOME"] = self.remote_home
+
+    def tearDown(self):
+        super().tearDown()
+        if self.old_path is None:
+            os.environ.pop("PATH", None)
+        else:
+            os.environ["PATH"] = self.old_path
+        if self.old_fake_home is None:
+            os.environ.pop("FAKE_SSH_HOME", None)
+        else:
+            os.environ["FAKE_SSH_HOME"] = self.old_fake_home
+
+    def test_install_probe_and_run_session_over_fake_ssh(self):
+        source = hosts_mod.resolve_local_source()
+        if not source:
+            self.skipTest("mini-code checkout not available")
+        self.llm = MockLLM([{"text": "hello from remote"}])
+        self.manager = Manager()
+        host = self.manager.upsert_host({
+            "id": "remote", "kind": "ssh", "name": "Remote",
+            "ssh_target": "fakehost", "workdir": "~/project",
+            "python": sys.executable, "mini_code_source": source,
+        })
+        full_host = self.manager.get_host("remote")
+        # Before installing there is no mini-code on the simulated remote.
+        before = hosts_mod.probe_host(full_host, self.manager.config)
+        self.assertFalse(before["ok"])
+        installed = hosts_mod.install_remote_zipapp(full_host,
+                                                    self.manager.config)
+        self.assertTrue(installed["ok"])
+        self.assertTrue(os.path.isfile(os.path.join(
+            self.remote_home, ".local", "share", "superagent",
+            "mini_code.pyz")))
+        after = self.manager.test_host("remote")
+        self.assertTrue(after["ok"], after)
+        # The remote spec is resolved and spawn spec uses the zipapp.
+        spec = hosts_mod.resolve_remote_spec(full_host)
+        self.assertEqual(spec["type"], "zipapp")
+        snapshot = self.manager.open_chat({
+            "host_id": "remote", "workdir": "~/project",
+            "options": {"model": "mock-model", "url": self.llm.url,
+                        "auto_mode": True},
+            "ready_timeout": 15,
+        })
+        chat = self.manager.get_chat(snapshot["id"])
+        self.assertEqual(snapshot["transport"]["status"], "connected")
+        inbox, _ = chat.subscribe()
+        try:
+            chat.send_prompt("remote hi")
+            deadline = time.time() + 12
+            got = False
+            while time.time() < deadline and not got:
+                try:
+                    event = inbox.get(timeout=0.2)
+                except Exception:
+                    continue
+                if (event.get("type") == "assistant.message"
+                        and event.get("content") == "hello from remote"):
+                    got = True
+            self.assertTrue(got)
+            deadline = time.time() + 8
+            while time.time() < deadline:
+                try:
+                    event = inbox.get(timeout=0.2)
+                except Exception:
+                    continue
+                if event.get("type") == "turn.end":
+                    break
+            # Sessions are stored on the remote host (fake home) and listed.
+            sessions = self.manager.list_sessions("remote", "~/project")
+            self.assertTrue(any(s["id"] == snapshot["mini_session_id"]
+                                for s in sessions))
+            remote_cache = os.path.join(self.remote_home, ".cache", "mini",
+                                        "sessions", snapshot["mini_session_id"])
+            self.assertTrue(os.path.isdir(remote_cache))
+            # A dropped SSH transport reconnects and resumes the remote session.
+            session_id = chat.mini_session_id
+            chat.connection._process.kill()
+            deadline = time.time() + 18
+            reconnected = False
+            while time.time() < deadline and not reconnected:
+                try:
+                    event = inbox.get(timeout=0.2)
+                except Exception:
+                    continue
+                if event.get("type") == "ready":
+                    reconnected = True
+            self.assertTrue(reconnected)
+            self.assertTrue(chat.connected)
+            self.assertEqual(chat.mini_session_id, session_id)
+            contents = [e.get("content") for e in chat.transcript
+                        if e.get("type") == "message"]
+            self.assertIn("remote hi", contents)
+        finally:
+            chat.unsubscribe(inbox)
+            self.manager.close_chat(snapshot["id"])
+
+
+class ServerTest(SuperAgentBase):
+    def test_http_auth_state_chat_and_sse(self):
+        self.llm = MockLLM([{"text": "via http"}])
+        manager = self.local_manager()
+        server = start_server(manager, port=0)
+        port = server.server_address[1]
+        token = server.token
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        base = f"http://127.0.0.1:{port}"
+
+        def request(path, method="GET", body=None, auth=True, raw=False):
+            headers = {}
+            if auth:
+                headers["X-SuperAgent-Token"] = token
+            data = None
+            if body is not None:
+                headers["Content-Type"] = "application/json"
+                data = json.dumps(body).encode()
+            req = urllib.request.Request(base + path, method=method,
+                                         data=data, headers=headers)
+            try:
+                with urllib.request.urlopen(req, timeout=20) as res:
+                    payload = res.read()
+                    return res.status, (payload if raw else json.loads(payload))
+            except urllib.error.HTTPError as exc:
+                payload = exc.read()
+                try:
+                    parsed = json.loads(payload)
+                except Exception:
+                    parsed = payload
+                return exc.code, parsed
+
+        try:
+            status, _ = request("/api/state", auth=False)
+            self.assertEqual(status, 401)
+            status, state = request("/api/state")
+            self.assertEqual(status, 200)
+            self.assertEqual(state["app"], "SuperAgent")
+            status, html = request("/", auth=False, raw=True)
+            self.assertEqual(status, 200)
+            self.assertIn(b"SuperAgent", html)
+            status, css = request("/static/styles.css", auth=False, raw=True)
+            self.assertEqual(status, 200)
+            # Traversal is blocked.
+            status, _ = request("/static/../server.py", auth=False, raw=True)
+            self.assertIn(status, (403, 404))
+            status, chat = request("/api/chats", "POST", {
+                "host_id": "local", "workdir": self.tmp,
+                "options": self.chat_options(),
+            })
+            self.assertEqual(status, 200, chat)
+            chat_id = chat["id"]
+            events = []
+            sse_done = threading.Event()
+
+            def read_sse():
+                url = f"{base}/api/chats/{chat_id}/events?token={token}"
+                with urllib.request.urlopen(url, timeout=30) as res:
+                    for raw_line in res:
+                        line = raw_line.decode("utf-8", "replace").strip()
+                        if not line.startswith("data: "):
+                            continue
+                        event = json.loads(line[6:])
+                        events.append(event)
+                        if (event.get("type") == "state"
+                                or event.get("type") == "snapshot"):
+                            if any(e.get("type") == "turn.end"
+                                   for e in events):
+                                sse_done.set()
+                                break
+                        if event.get("type") == "turn.end":
+                            # keep reading for trailing state event
+                            pass
+
+            # The SSE reader stops after turn.end+state; signal on both.
+            def read_sse2():
+                url = f"{base}/api/chats/{chat_id}/events?token={token}"
+                with urllib.request.urlopen(url, timeout=30) as res:
+                    saw_end = False
+                    for raw_line in res:
+                        line = raw_line.decode("utf-8", "replace").strip()
+                        if not line.startswith("data: "):
+                            continue
+                        event = json.loads(line[6:])
+                        events.append(event)
+                        if event.get("type") == "turn.end":
+                            saw_end = True
+                        if saw_end and event.get("type") == "state":
+                            sse_done.set()
+                            break
+
+            sse_thread = threading.Thread(target=read_sse2, daemon=True)
+            sse_thread.start()
+            time.sleep(0.2)
+            status, res = request(f"/api/chats/{chat_id}/prompt", "POST",
+                                  {"text": "hello http"})
+            self.assertEqual(status, 200, res)
+            self.assertTrue(sse_done.wait(12), [e.get("type") for e in events])
+            types = [e.get("type") for e in events]
+            self.assertEqual(types[0], "snapshot")
+            self.assertIn("assistant.message", types)
+            self.assertIn("state", types)
+            status, snap = request(f"/api/chats/{chat_id}")
+            self.assertEqual(status, 200)
+            contents = [e.get("content") for e in snap["transcript"]
+                        if e.get("type") == "message"]
+            self.assertIn("via http", contents)
+            status, settings = request(f"/api/chats/{chat_id}/settings")
+            self.assertEqual(status, 200)
+            self.assertTrue(settings["settings"])
+            status, closed = request(f"/api/chats/{chat_id}", "DELETE")
+            self.assertEqual(status, 200)
+        finally:
+            server.shutdown()
+            server.server_close()
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,40 @@
+[project]
+name = "superagent"
+version = "0.1.0"
+description = "SuperAgent - a minimal local desktop app for mini-code (local and SSH hosts)"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = []
+license = "AGPL-3.0-only"
+license-files = ["LICENSE"]
+authors = [
+    {name = "Nikolai Rozanov", email = "nikolai.rozanov@gmail.com"},
+]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
+    "Topic :: Desktop Environment",
+]
+
+[project.optional-dependencies]
+# Optional native window backend; macOS uses a built-in WKWebView shell with
+# zero dependencies, and Chromium --app works as a fallback elsewhere.
+native = ["pywebview>=5"]
+
+[project.scripts]
+superagent = "superagent.__main__:main"
+
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["superagent"]
+
+[tool.setuptools.package-data]
+superagent = ["web/*"]
