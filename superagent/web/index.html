@@ -31,7 +31,10 @@
     </div>
     <div class="sessions-list" id="sessions-list"></div>
     <div class="sidebar-foot">
-      <button class="ghost-btn" id="settings-btn" disabled title="Open a session to change settings">Session settings</button>
+      <div class="foot-actions">
+        <button class="ghost-btn" id="settings-btn" disabled title="Open a session to change settings">Session settings</button>
+        <button class="ghost-btn" id="providers-btn" title="Global model providers">Providers</button>
+      </div>
       <span class="version" id="app-version"></span>
     </div>
   </aside>
@@ -50,6 +53,7 @@
           <span id="context-percent">–</span>
         </div>
         <button class="ghost-btn" id="drawer-toggle" title="Session context" disabled>Context</button>
+        <button class="icon-btn" id="topbar-settings-btn" title="Session settings" aria-label="Session settings" disabled>⚙</button>
         <button class="icon-btn" id="theme-toggle" title="Toggle theme" aria-label="Toggle theme">◐</button>
       </div>
     </header>

@@ -197,6 +197,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/hosts":
             self._send_json(200, {"hosts": self.manager.hosts_public()})
             return
+        if path == "/api/providers":
+            self._send_json(200, self.manager.providers_state())
+            return
         if len(parts) == 4 and parts[:2] == ["api", "hosts"] and \
                 parts[3] == "sessions":
             workdir = (query.get("workdir") or [""])[0] or None
@@ -231,6 +234,15 @@ class Handler(BaseHTTPRequestHandler):
             host = self.manager.upsert_host(payload)
             self._send_json(200, {"host": host,
                                   "hosts": self.manager.hosts_public()})
+            return
+        if path == "/api/providers":
+            self._send_json(200, self.manager.upsert_provider(
+                self._read_json()))
+            return
+        if path == "/api/providers/default":
+            payload = self._read_json()
+            self._send_json(200, self.manager.set_default_provider(
+                payload.get("id") or None))
             return
         if len(parts) == 4 and parts[:2] == ["api", "hosts"]:
             host_id, action = parts[2], parts[3]
@@ -276,6 +288,13 @@ class Handler(BaseHTTPRequestHandler):
                     raise RequestError(400, "changes object is required")
                 self._send_json(200, chat.set_settings(changes))
                 return
+            if action == "apply-provider":
+                provider_id = str(payload.get("provider_id") or "")
+                if not provider_id:
+                    raise RequestError(400, "provider_id is required")
+                self._send_json(200, self.manager.apply_provider_to_chat(
+                    chat_id, provider_id))
+                return
             if action == "refresh":
                 self._send_json(200, {"state": chat.refresh_state()})
                 return
@@ -295,6 +314,9 @@ class Handler(BaseHTTPRequestHandler):
         if len(parts) == 3 and parts[:2] == ["api", "hosts"]:
             self.manager.delete_host(parts[2])
             self._send_json(200, self.manager.state())
+            return
+        if len(parts) == 3 and parts[:2] == ["api", "providers"]:
+            self._send_json(200, self.manager.delete_provider(parts[2]))
             return
         if len(parts) == 3 and parts[:2] == ["api", "chats"]:
             self.manager.close_chat(parts[2])

@@ -82,7 +82,7 @@ class Chat:
     """One conversation and its protocol process."""
 
     def __init__(self, manager, chat_id, host_id, workdir, options,
-                 resume_session=None):
+                 resume_session=None, provider_id=None):
         self.manager = manager
         self.id = chat_id
         self.host_id = host_id
@@ -90,6 +90,7 @@ class Chat:
         self.options = dict(options or {})
         self.resume_session = resume_session or None
         self.mini_session_id = resume_session or None
+        self.provider_id = provider_id or None
         self.created_at = time.time()
         self.title = ""
 
@@ -236,6 +237,7 @@ class Chat:
             "host_id": self.host_id,
             "mini_session_id": self.mini_session_id,
             "resume_session": self.resume_session,
+            "provider_id": self.provider_id,
             "title": self.title or "New session",
             "workdir": self.workdir,
             "options": copy.deepcopy(self.options),
@@ -264,6 +266,7 @@ class Chat:
                 "id": self.id,
                 "host_id": self.host_id,
                 "mini_session_id": self.mini_session_id,
+                "provider_id": self.provider_id,
                 "title": self.title or "New session",
                 "workdir": self.workdir,
                 "busy": self.busy,
@@ -968,6 +971,135 @@ class Manager:
             self.config["last_host"] = host_id
             config_mod.save_config(self.config)
 
+    # -- global model providers --------------------------------------------
+
+    def providers_public(self):
+        with self._lock:
+            return [config_mod.public_provider(p)
+                    for p in self.config.get("providers", [])]
+
+    def get_provider(self, provider_id):
+        with self._lock:
+            provider = next((p for p in self.config.get("providers", [])
+                             if p.get("id") == provider_id), None)
+        if provider is None:
+            raise NotFoundError(f"unknown provider {provider_id!r}")
+        return copy.deepcopy(provider)
+
+    def providers_state(self):
+        with self._lock:
+            return {
+                "providers": [config_mod.public_provider(p)
+                              for p in self.config.get("providers", [])],
+                "default_provider": self.config.get("default_provider"),
+            }
+
+    def upsert_provider(self, payload):
+        if not isinstance(payload, dict):
+            raise ChatError("provider payload must be an object")
+        with self._lock:
+            providers = self.config.setdefault("providers", [])
+            requested_id = str(payload.get("id") or "").strip()
+            existing = None
+            if requested_id:
+                existing = next((p for p in providers
+                                 if p["id"] == requested_id), None)
+            if existing is None:
+                name = str(payload.get("name") or payload.get("model")
+                           or payload.get("base_url") or "provider").strip()
+                slug = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
+                provider_id = requested_id or slug or "provider"
+                if any(p["id"] == provider_id for p in providers):
+                    provider_id = f"{provider_id}-{len(providers) + 1}"
+                merged = {"id": provider_id, "name": name, "base_url": "",
+                          "model": "", "api_key": ""}
+            else:
+                merged = dict(existing)
+            for key in ("name", "base_url", "model"):
+                if key in payload:
+                    merged[key] = str(payload.get(key) or "").strip()
+            if payload.get("clear_api_key"):
+                merged["api_key"] = ""
+            elif str(payload.get("api_key") or "").strip():
+                merged["api_key"] = str(payload.get("api_key")).strip()
+            merged.setdefault("api_key", "")
+            merged["base_url"] = str(merged.get("base_url") or "").strip()
+            merged["model"] = str(merged.get("model") or "").strip()
+            merged["name"] = (str(merged.get("name") or "").strip()
+                              or merged["model"] or merged["base_url"]
+                              or merged["id"])
+            if not merged["base_url"]:
+                raise ChatError(
+                    "Provider needs a base URL (e.g. http://localhost:30000)")
+            if not merged["base_url"].startswith(("http://", "https://")):
+                raise ChatError(
+                    "Provider base URL must start with http:// or https://")
+            if existing is None:
+                providers.append(merged)
+            else:
+                providers[providers.index(existing)] = merged
+            default_flag = payload.get("set_default")
+            if default_flag is True:
+                self.config["default_provider"] = merged["id"]
+            elif default_flag is False:
+                if self.config.get("default_provider") == merged["id"]:
+                    self.config["default_provider"] = None
+            elif not self.config.get("default_provider"):
+                self.config["default_provider"] = merged["id"]
+            config_mod.save_config(self.config)
+            return {
+                "provider": config_mod.public_provider(merged),
+                "providers": [config_mod.public_provider(p)
+                              for p in providers],
+                "default_provider": self.config.get("default_provider"),
+            }
+
+    def delete_provider(self, provider_id):
+        with self._lock:
+            providers = self.config.get("providers", [])
+            if not any(p["id"] == provider_id for p in providers):
+                raise NotFoundError(f"unknown provider {provider_id!r}")
+            self.config["providers"] = [
+                p for p in providers if p["id"] != provider_id]
+            if self.config.get("default_provider") == provider_id:
+                self.config["default_provider"] = None
+            config_mod.save_config(self.config)
+            return self.providers_state()
+
+    def set_default_provider(self, provider_id):
+        with self._lock:
+            if provider_id:
+                if not any(p["id"] == provider_id
+                           for p in self.config.get("providers", [])):
+                    raise NotFoundError(f"unknown provider {provider_id!r}")
+                self.config["default_provider"] = provider_id
+            else:
+                self.config["default_provider"] = None
+            config_mod.save_config(self.config)
+            return self.providers_state()
+
+    def apply_provider_to_chat(self, chat_id, provider_id):
+        chat = self.get_chat(chat_id)
+        provider = self.get_provider(provider_id)
+        changes = {}
+        if provider.get("base_url"):
+            changes["url"] = provider["base_url"]
+        if provider.get("model"):
+            changes["model"] = provider["model"]
+        if provider.get("api_key"):
+            changes["api-key"] = provider["api_key"]
+        if not changes:
+            raise ChatError("this provider has no model or connection settings")
+        result = chat.set_settings(changes)
+        with chat.lock:
+            chat.provider_id = provider["id"]
+            chat._broadcast_locked({
+                "type": "provider",
+                "provider_id": provider["id"],
+                "provider_name": provider.get("name") or provider["id"],
+            })
+        return result
+
     # -- chat lifecycle ----------------------------------------------------
 
     def spawn_spec_for(self, chat, reconnect=False):
@@ -1013,11 +1145,23 @@ class Manager:
                 cleaned[key] = str(options[key])
         if options.get("max_tokens") not in (None, ""):
             cleaned["max_tokens"] = options.get("max_tokens")
+        provider_id = str(payload.get("provider_id") or "").strip() or None
+        provider = self.get_provider(provider_id) if provider_id else None
+        if provider:
+            if not cleaned.get("url") and provider.get("base_url"):
+                cleaned["url"] = provider["base_url"]
+            if not cleaned.get("model") and provider.get("model"):
+                cleaned["model"] = provider["model"]
+            if not cleaned.get("api_key") and provider.get("api_key"):
+                cleaned["api_key"] = provider["api_key"]
+            provider_id = provider["id"]
+        else:
+            provider_id = None
         resume = str(payload.get("resume_session_id")
                      or payload.get("session_id") or "").strip() or None
         chat_id = uuid.uuid4().hex[:16]
         chat = Chat(self, chat_id, host_id, workdir, cleaned,
-                    resume_session=resume)
+                    resume_session=resume, provider_id=provider_id)
         with self._lock:
             self.chats[chat_id] = chat
             self.config["last_host"] = host_id
@@ -1074,11 +1218,16 @@ class Manager:
                      for h in self.config.get("hosts", [])]
             last_host = self.config.get("last_host")
             recent = list(self.config.get("recent_workdirs", []))
+            providers = [config_mod.public_provider(p)
+                         for p in self.config.get("providers", [])]
+            default_provider = self.config.get("default_provider")
         return {
             "app": "SuperAgent",
             "version": __version__,
             "hosts": hosts,
             "last_host": last_host,
             "recent_workdirs": recent,
+            "providers": providers,
+            "default_provider": default_provider,
             "chats": chats,
         }

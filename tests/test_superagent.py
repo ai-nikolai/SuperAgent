@@ -316,11 +316,37 @@ class ChatFlowTest(SuperAgentBase):
             self.assertTrue(self.llm.requests[0].get("stream"))
         finally:
             chat.unsubscribe(inbox)
-        # Settings round-trip.
+        # Settings round-trip: every strategy and option is exposed.
         settings = chat.get_settings()
-        self.assertTrue(any(row["name"] == "verbose" for row in settings))
-        result = chat.set_settings({"verbose": "on"})
+        by_name = {row["name"]: row for row in settings}
+        for required in (
+                "model", "url", "api-key", "temperature", "max-tokens",
+                "max-context-tokens", "plan", "plan-strategy",
+                "strict-verify", "allow-nudge", "nudge-limit",
+                "compaction-strategy", "enable-shell", "enable-subagents",
+                "enable-skills", "sudo", "ask-permission", "background",
+                "tool-timeout", "llm-timeout", "verbose",
+                "runtime-strategy", "dynamic-todo-tracking", "auto-mode",
+                "scratchpad"):
+            self.assertIn(required, by_name)
+        self.assertIn("plan-verify2", by_name["plan-strategy"]["choices"])
+        self.assertIn("predict-files",
+                      by_name["compaction-strategy"]["choices"])
+        result = chat.set_settings({
+            "verbose": "on",
+            "compaction-strategy": "predict-files",
+            "plan-strategy": "open-plan",
+            "runtime-strategy": "prompt-change-plan",
+            "max-context-tokens": "50000",
+        })
         self.assertTrue(result["ok"])
+        by_name = {row["name"]: row for row in chat.get_settings()}
+        self.assertEqual(by_name["compaction-strategy"]["value"],
+                         "predict-files")
+        self.assertEqual(by_name["plan-strategy"]["value"], "open-plan")
+        self.assertEqual(by_name["runtime-strategy"]["value"],
+                         "prompt-change-plan")
+        self.assertEqual(by_name["max-context-tokens"]["value"], "50000")
         # Session listing includes workdir metadata for restoring.
         sessions = manager.list_sessions("local", self.tmp)
         found = [s for s in sessions
@@ -341,6 +367,73 @@ class ChatFlowTest(SuperAgentBase):
         self.assertIn("hello from superagent", " ".join(contents).lower())
         manager.close_chat(snapshot["id"])
         manager.close_chat(restored_snapshot["id"])
+
+    def test_global_model_providers_and_apply_to_session(self):
+        self.llm = MockLLM([{"text": "provider reply"}])
+        manager = self.local_manager()
+        saved = manager.upsert_provider({
+            "name": "Mock Provider",
+            "base_url": self.llm.url,
+            "model": "mock-model",
+            "api_key": "sk-test-secret-123456",
+        })
+        self.assertTrue(saved["default_provider"])
+        self.assertTrue(saved["provider"]["has_api_key"])
+        self.assertNotIn("api_key", saved["provider"])
+        self.assertNotIn("sk-test-secret", json.dumps(manager.state()))
+        with open(config_mod.config_path(), "r", encoding="utf-8") as handle:
+            stored = json.load(handle)
+        self.assertEqual(stored["providers"][0]["api_key"],
+                         "sk-test-secret-123456")
+        provider_id = saved["provider"]["id"]
+        # A new chat launched with only provider_id gets URL/model/key.
+        snapshot = manager.open_chat({
+            "host_id": "local", "workdir": self.tmp,
+            "provider_id": provider_id,
+            "options": {"auto_mode": True},
+        })
+        self.assertEqual(snapshot["provider_id"], provider_id)
+        chat = manager.get_chat(snapshot["id"])
+        inbox, _ = chat.subscribe()
+        try:
+            chat.send_prompt("hi provider")
+            deadline = time.time() + 12
+            got = False
+            while time.time() < deadline and not got:
+                try:
+                    event = inbox.get(timeout=0.2)
+                except Exception:
+                    continue
+                if (event.get("type") == "assistant.message"
+                        and event.get("content") == "provider reply"):
+                    got = True
+            self.assertTrue(got)
+            settings = {row["name"]: row for row in chat.get_settings()}
+            self.assertEqual(settings["model"]["value"], "mock-model")
+            self.assertEqual(settings["url"]["value"], self.llm.url.rstrip("/"))
+            # Add a second provider, make it default, and apply it live.
+            second = manager.upsert_provider({
+                "name": "Second Provider",
+                "base_url": self.llm.url,
+                "model": "model-two",
+                "set_default": True,
+            })
+            self.assertEqual(second["default_provider"],
+                             second["provider"]["id"])
+            manager.apply_provider_to_chat(chat.id, second["provider"]["id"])
+            deadline = time.time() + 8
+            while time.time() < deadline:
+                if chat.state.get("model") == "model-two":
+                    break
+                time.sleep(0.1)
+            self.assertEqual(chat.state.get("model"), "model-two")
+            self.assertEqual(chat.provider_id, second["provider"]["id"])
+            # Deleting the default provider clears the default.
+            state = manager.delete_provider(second["provider"]["id"])
+            self.assertIsNone(state["default_provider"])
+        finally:
+            chat.unsubscribe(inbox)
+            manager.close_chat(snapshot["id"])
 
     def test_permission_allow_and_deny(self):
         target = os.path.join(self.tmp, "hello.txt")
@@ -668,9 +761,21 @@ class ServerTest(SuperAgentBase):
             # Traversal is blocked.
             status, _ = request("/static/../server.py", auth=False, raw=True)
             self.assertIn(status, (403, 404))
+            status, provider = request("/api/providers", "POST", {
+                "name": "HTTP Provider", "base_url": self.llm.url,
+                "model": "mock-model", "api_key": "sk-http-secret-9999",
+                "set_default": True,
+            })
+            self.assertEqual(status, 200, provider)
+            self.assertNotIn("api_key", provider["provider"])
+            self.assertTrue(provider["provider"]["has_api_key"])
+            status, providers_state = request("/api/providers")
+            self.assertEqual(status, 200)
+            self.assertEqual(len(providers_state["providers"]), 1)
             status, chat = request("/api/chats", "POST", {
                 "host_id": "local", "workdir": self.tmp,
-                "options": self.chat_options(),
+                "provider_id": provider["provider"]["id"],
+                "options": {"auto_mode": True},
             })
             self.assertEqual(status, 200, chat)
             chat_id = chat["id"]
@@ -734,6 +839,10 @@ class ServerTest(SuperAgentBase):
             self.assertTrue(settings["settings"])
             status, closed = request(f"/api/chats/{chat_id}", "DELETE")
             self.assertEqual(status, 200)
+            status, deleted = request(
+                f"/api/providers/{provider['provider']['id']}", "DELETE")
+            self.assertEqual(status, 200)
+            self.assertEqual(deleted["providers"], [])
         finally:
             server.shutdown()
             server.server_close()

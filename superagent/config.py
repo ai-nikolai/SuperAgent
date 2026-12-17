@@ -52,7 +52,25 @@ def default_config():
         "hosts": [_default_local_host()],
         "last_host": "local",
         "recent_workdirs": [],
+        "providers": [],
+        "default_provider": None,
         "ui": {},
+    }
+
+
+def _normalise_provider(raw, index=0):
+    if not isinstance(raw, dict):
+        return None
+    provider_id = str(raw.get("id") or "").strip() or f"provider-{index + 1}"
+    base_url = str(raw.get("base_url") or raw.get("url") or "").strip()
+    model = str(raw.get("model") or "").strip()
+    name = str(raw.get("name") or "").strip() or model or base_url or provider_id
+    return {
+        "id": provider_id,
+        "name": name,
+        "base_url": base_url,
+        "model": model,
+        "api_key": str(raw.get("api_key") or ""),
     }
 
 
@@ -131,6 +149,19 @@ def load_config():
     ][:20]
     if not isinstance(result.get("ui"), dict):
         result["ui"] = {}
+    providers = []
+    raw_providers = config.get("providers")
+    if isinstance(raw_providers, list):
+        for index, raw in enumerate(raw_providers):
+            provider = _normalise_provider(raw, index)
+            if provider is not None and all(
+                    p["id"] != provider["id"] for p in providers):
+                providers.append(provider)
+    result["providers"] = providers
+    default_provider = config.get("default_provider")
+    if not any(p["id"] == default_provider for p in providers):
+        default_provider = None
+    result["default_provider"] = default_provider
     return result
 
 
@@ -180,4 +211,19 @@ def public_host(host):
         # Values of env vars may be secrets; the UI only edits keys via the
         # config file / advanced form. Keep values out of state responses.
         result.pop("environment", None)
+    return result
+
+
+def public_provider(provider):
+    """Copy of a provider record without its secret API key."""
+    result = copy.deepcopy(provider or {})
+    key = result.pop("api_key", "") or ""
+    result["has_api_key"] = bool(key)
+    result["api_key_hint"] = (
+        key[:3] + "\u2026" + key[-4:] if len(key) > 8
+        else ("\u2022\u2022\u2022\u2022" if key else "")
+    )
+    result.setdefault("name", result.get("id", "Provider"))
+    result.setdefault("base_url", "")
+    result.setdefault("model", "")
     return result

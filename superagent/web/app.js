@@ -186,6 +186,10 @@ const api = {
   testHost: (id) => api.request(`/api/hosts/${encodeURIComponent(id)}/test`, { method: "POST", body: {} }),
   installHost: (id) => api.request(`/api/hosts/${encodeURIComponent(id)}/install`, { method: "POST", body: {} }),
   sessions: (hostId) => api.request(`/api/hosts/${encodeURIComponent(hostId)}/sessions`),
+  providers: () => api.request("/api/providers"),
+  upsertProvider: (payload) => api.request("/api/providers", { method: "POST", body: payload }),
+  deleteProvider: (id) => api.request(`/api/providers/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  setDefaultProvider: (id) => api.request("/api/providers/default", { method: "POST", body: { id } }),
   chat: (id) => api.request(`/api/chats/${encodeURIComponent(id)}`),
   openChat: (payload) => api.request("/api/chats", { method: "POST", body: payload }),
   closeChat: (id) => api.request(`/api/chats/${encodeURIComponent(id)}`, { method: "DELETE" }),
@@ -200,6 +204,9 @@ const api = {
   settings: (id) => api.request(`/api/chats/${encodeURIComponent(id)}/settings`),
   setSettings: (id, changes) => api.request(`/api/chats/${encodeURIComponent(id)}/settings`, {
     method: "POST", body: { changes },
+  }),
+  applyProvider: (id, providerId) => api.request(`/api/chats/${encodeURIComponent(id)}/apply-provider`, {
+    method: "POST", body: { provider_id: providerId },
   }),
   refresh: (id) => api.request(`/api/chats/${encodeURIComponent(id)}/refresh`, {
     method: "POST", body: {},
@@ -227,7 +234,7 @@ const SLASH_COMMANDS = [
 ];
 
 const store = {
-  state: { hosts: [], last_host: "local", recent_workdirs: [], chats: [] },
+  state: { hosts: [], last_host: "local", recent_workdirs: [], providers: [], default_provider: null, chats: [] },
   activeHostId: null,
   sessions: [],
   sessionsLoading: false,
@@ -254,8 +261,9 @@ function cacheEls() {
   for (const id of [
     "app", "sidebar", "sidebar-close", "sidebar-open", "sidebar-scrim",
     "new-chat-btn", "host-select", "hosts-btn", "refresh-sessions",
-    "sessions-list", "settings-btn", "app-version", "chat-title", "chat-meta",
-    "context-meter", "context-fill", "context-percent", "drawer-toggle",
+    "sessions-list", "settings-btn", "providers-btn", "app-version",
+    "chat-title", "chat-meta", "context-meter", "context-fill",
+    "context-percent", "drawer-toggle", "topbar-settings-btn",
     "theme-toggle", "transport-banner", "transcript", "composer",
     "composer-input", "composer-status", "queue-btn", "stop-btn", "send-btn",
     "pending-host", "drawer", "drawer-tabs", "drawer-refresh", "drawer-close",
@@ -306,6 +314,8 @@ function cycleTheme() {
 function hosts() { return store.state.hosts || []; }
 function hostById(id) { return hosts().find((h) => h.id === id) || null; }
 function activeHost() { return hostById(store.activeHostId) || hosts()[0] || null; }
+function providers() { return store.state.providers || []; }
+function providerById(id) { return providers().find((p) => p.id === id) || null; }
 
 function renderHostSelect() {
   const select = els["host-select"];
@@ -397,18 +407,22 @@ function renderHeader() {
     els["context-meter"].classList.add("hidden");
     els["drawer-toggle"].disabled = true;
     els["settings-btn"].disabled = true;
+    if (els["topbar-settings-btn"]) els["topbar-settings-btn"].disabled = true;
     return;
   }
   els["chat-title"].textContent = chat.title || "New session";
   const state = chat.state || {};
   const bits = [];
   bits.push(`<span>${escapeHtml(hostLabel(chat.host_id))}</span>`);
+  const provider = chat.provider_id ? providerById(chat.provider_id) : null;
+  if (provider) bits.push(`<span>${escapeHtml(provider.name)}</span>`);
   if (state.model) bits.push(`<span>${escapeHtml(state.model)}</span>`);
   if (chat.workdir) bits.push(`<span title="${escapeHtml(chat.workdir)}">${escapeHtml(collapse(chat.workdir, 42))}</span>`);
   if (state.permissions && state.permissions !== "auto") bits.push(`<span>${escapeHtml(state.permissions)}</span>`);
   els["chat-meta"].innerHTML = bits.join('<span class="sep">·</span>');
   els["drawer-toggle"].disabled = false;
   els["settings-btn"].disabled = false;
+  if (els["topbar-settings-btn"]) els["topbar-settings-btn"].disabled = false;
 
   const ctx = state.context || {};
   if (typeof ctx.fraction === "number" && ctx.window) {
@@ -910,6 +924,8 @@ function renderDrawerOverview(chat, state) {
       <div class="dcard-title">Session</div>
       <div class="kv">
         <span class="k">Host</span><span class="v">${escapeHtml(host ? host.name : chat.host_id)}</span>
+        ${(() => { const p = chat.provider_id ? providerById(chat.provider_id) : null;
+          return p ? `<span class="k">Provider</span><span class="v">${escapeHtml(p.name)}</span>` : ""; })()}
         <span class="k">Session ID</span><span class="v mono">${escapeHtml(chat.mini_session_id || "pending…")}</span>
         <span class="k">Workdir</span><span class="v mono">${escapeHtml(chat.workdir || "—")}</span>
         <span class="k">Model</span><span class="v mono">${escapeHtml(state.model || "—")}</span>
@@ -1048,6 +1064,12 @@ function modalHead(title, subtitle) {
 // new chat modal
 // ---------------------------------------------------------------------------
 
+function providerSummary(provider) {
+  if (!provider) return "";
+  const parts = [provider.model || "server default model", provider.base_url || ""].filter(Boolean);
+  return collapse(parts.join(" · "), 64);
+}
+
 function openNewChatModal(prefill = {}) {
   const host = activeHost();
   if (!host) { toast("No hosts configured", "error"); return; }
@@ -1061,6 +1083,22 @@ function openNewChatModal(prefill = {}) {
     ...lastOptions,
     ...(prefill.options || {}),
   };
+  const providerList = providers();
+  const defaultProviderId = providerById(store.state.default_provider)
+    ? store.state.default_provider : "";
+  const initialProviderId = prefill.provider_id !== undefined
+    ? (prefill.provider_id || "") : defaultProviderId;
+  const initialProvider = providerById(initialProviderId);
+  const customModel = options.model || "";
+  const customUrl = options.url || "";
+  const initialModel = initialProvider ? (initialProvider.model || "") : customModel;
+  const initialUrl = initialProvider ? (initialProvider.base_url || "") : customUrl;
+  const initialApiKey = initialProvider ? "" : (options.api_key || "");
+  const initialProviderHelp = initialProvider
+    ? `Model and server URL come from ${initialProvider.name}${initialProvider.has_api_key ? "; its saved API key will be used unless overridden" : ""}.`
+    : (providerList.length
+      ? "Uses this session's mini-code settings unless overridden below."
+      : "No global providers configured yet — add one from Providers in the sidebar.");
   const recent = store.state.recent_workdirs || [];
   const workdir = prefill.workdir || (host.kind === "local"
     ? (recent[0] || host.workdir || "")
@@ -1077,9 +1115,21 @@ function openNewChatModal(prefill = {}) {
   ];
   openModal(`${modalHead("New session", "Start a mini-code conversation on a host.")}
     <div class="modal-section">
-      <label for="nc-host">Host</label>
-      <select id="nc-host" class="input">${hosts().map((h) =>
-        `<option value="${escapeHtml(h.id)}" ${h.id === host.id ? "selected" : ""}>${escapeHtml(h.name)} — ${h.kind === "ssh" ? escapeHtml(h.ssh_target) : "Local"}</option>`).join("")}</select>
+      <div class="row2">
+        <div>
+          <label class="field-label" for="nc-host">Host</label>
+          <select id="nc-host" class="input">${hosts().map((h) =>
+            `<option value="${escapeHtml(h.id)}" ${h.id === host.id ? "selected" : ""}>${escapeHtml(h.name)} — ${h.kind === "ssh" ? escapeHtml(h.ssh_target) : "Local"}</option>`).join("")}</select>
+        </div>
+        <div>
+          <label class="field-label" for="nc-provider">Model provider</label>
+          <select id="nc-provider" class="input">
+            <option value="">mini-code settings / custom</option>
+            ${providerList.map((p) => `<option value="${escapeHtml(p.id)}" ${p.id === initialProviderId ? "selected" : ""}>${escapeHtml(p.name)}${p.id === store.state.default_provider ? " (default)" : ""} — ${escapeHtml(providerSummary(p))}</option>`).join("")}
+          </select>
+        </div>
+      </div>
+      <div class="help" id="nc-provider-help" style="margin-top:6px">${escapeHtml(initialProviderHelp)}</div>
     </div>
     <div class="modal-section">
       <label for="nc-workdir">Working directory</label>
@@ -1096,10 +1146,10 @@ function openNewChatModal(prefill = {}) {
     <details class="modal-section">
       <summary style="cursor:pointer;color:var(--muted);font-size:12.5px">Model & connection overrides (optional)</summary>
       <div class="row2" style="margin-top:10px">
-        <div><label class="field-label" for="nc-model">Model</label><input id="nc-model" class="input" value="${escapeHtml(options.model || "")}" placeholder="use session settings"></div>
-        <div><label class="field-label" for="nc-url">Server URL</label><input id="nc-url" class="input" value="${escapeHtml(options.url || "")}" placeholder="use session settings"></div>
+        <div><label class="field-label" for="nc-model">Model</label><input id="nc-model" class="input" value="${escapeHtml(initialModel)}" placeholder="use session settings"></div>
+        <div><label class="field-label" for="nc-url">Server URL</label><input id="nc-url" class="input" value="${escapeHtml(initialUrl)}" placeholder="use session settings"></div>
       </div>
-      <div style="margin-top:9px"><label class="field-label" for="nc-apikey">API key</label><input id="nc-apikey" class="input" type="password" value="${escapeHtml(options.api_key || "")}" placeholder="leave blank to use stored key" autocomplete="off"></div>
+      <div style="margin-top:9px"><label class="field-label" for="nc-apikey">API key</label><input id="nc-apikey" class="input" type="password" value="${escapeHtml(initialApiKey)}" placeholder="${initialProvider && initialProvider.has_api_key ? "saved in provider — leave blank to use" : "leave blank to use stored key"}" autocomplete="off"></div>
       <div style="margin-top:9px"><label class="field-label" for="nc-extra">Extra CLI args</label><input id="nc-extra" class="input mono" value="${escapeHtml(options.extra_args || "")}" placeholder="e.g. --compaction-strategy predict-files"></div>
     </details>
     <div id="nc-error" class="form-error hidden"></div>
@@ -1107,12 +1157,38 @@ function openNewChatModal(prefill = {}) {
       <button class="ghost-btn" data-modal-close>Cancel</button>
       <button class="primary-btn" id="nc-create">Start session</button>
     </div>`);
+  const syncProviderFields = () => {
+    const provider = providerById($("#nc-provider").value);
+    const modelInput = $("#nc-model");
+    const urlInput = $("#nc-url");
+    const keyInput = $("#nc-apikey");
+    const help = $("#nc-provider-help");
+    if (provider) {
+      modelInput.value = provider.model || "";
+      urlInput.value = provider.base_url || "";
+      keyInput.value = "";
+      keyInput.placeholder = provider.has_api_key
+        ? "saved in provider — leave blank to use"
+        : "no key saved in provider";
+      help.textContent = `Model and server URL come from ${provider.name}${provider.has_api_key ? "; its saved API key will be used unless overridden" : ""}.`;
+    } else {
+      modelInput.value = customModel;
+      urlInput.value = customUrl;
+      keyInput.value = options.api_key || "";
+      keyInput.placeholder = "leave blank to use stored key";
+      help.textContent = providerList.length
+        ? "Uses this session's mini-code settings unless overridden below."
+        : "No global providers configured yet — add one from Providers in the sidebar.";
+    }
+  };
+  $("#nc-provider").addEventListener("change", syncProviderFields);
   const submit = async () => {
     const btn = $("#nc-create");
     const errBox = $("#nc-error");
     errBox.classList.add("hidden");
     btn.disabled = true; btn.textContent = "Starting…";
     const chosenHost = $("#nc-host").value;
+    const providerId = $("#nc-provider").value || null;
     const opts = {};
     for (const [key] of toggleDefs) {
       const box = $(`[data-opt="${key}"]`);
@@ -1127,12 +1203,14 @@ function openNewChatModal(prefill = {}) {
     for (const [key, value] of extraFields) if (value) opts[key] = value;
     localStorage.setItem("sa.options", JSON.stringify(opts));
     const workdirValue = $("#nc-workdir").value.trim();
+    const payload = {
+      host_id: chosenHost,
+      workdir: workdirValue,
+      options: opts,
+    };
+    if (providerId) payload.provider_id = providerId;
     try {
-      const snapshot = await api.openChat({
-        host_id: chosenHost,
-        workdir: workdirValue,
-        options: opts,
-      });
+      const snapshot = await api.openChat(payload);
       closeModal();
       store.activeHostId = chosenHost;
       renderHostSelect();
@@ -1158,10 +1236,78 @@ function openNewChatModal(prefill = {}) {
 // session settings modal
 // ---------------------------------------------------------------------------
 
+const SETTING_META = {
+  "model": { label: "Model", help: "Model id served by the endpoint. Leave blank to let mini-code detect one." },
+  "url": { label: "Server URL", help: "OpenAI-compatible chat-completions endpoint, e.g. http://localhost:30000." },
+  "api-key": { label: "API key", help: "Stored with this session by mini-code in settings.json (mode 0600)." },
+  "temperature": { label: "Temperature", help: "Sampling temperature for model replies.", numeric: true, step: "0.1", min: 0 },
+  "max-tokens": { label: "Max reply tokens", help: "Maximum output tokens per reply. Blank derives the default from the model.", numeric: true, min: 0 },
+  "max-context-tokens": { label: "Compaction budget", help: "Input-token budget before history is compacted. Blank derives it from the model context window minus reply reserve.", numeric: true, min: 0 },
+  "plan": { label: "Plan mode", help: "Keep CURRENT_GOAL.md and CURRENT_PLAN.md and run planning/verification steps." },
+  "plan-strategy": {
+    label: "Plan strategy",
+    help: "How plan mode authors, reviews and verifies plans.",
+    choices: {
+      "plan-verify2": "Author a plan, verify work with a machine-readable DONE/INCOMPLETE verdict, and skip the final step on DONE.",
+      "plan-verify": "Author a plan, review it when work settles, and keep the final step only when it calls a tool.",
+      "plan-verify-step": "Author a plan, review it, and always run one final step.",
+      "open-plan": "The agent maintains its own plan document under the working directory; the loop does not author or review it.",
+    },
+  },
+  "strict-verify": { label: "Strict verification", help: "Use evidence-based verification prompts for planning/review stages; unproven requirements count as unfinished." },
+  "allow-nudge": { label: "Allow continuation nudge", help: "In plan mode, ask text-only replies to continue (or answer DONE) before reviewing the plan." },
+  "nudge-limit": { label: "Nudge limit", help: "Maximum continuation nudges per text-only stop.", numeric: true, min: 0 },
+  "compaction-strategy": {
+    label: "Compaction strategy",
+    help: "What survives when history is compacted at the context limit.",
+    choices: {
+      "summarise": "Summary only (default): replace older turns with an LLM-written summary.",
+      "predict-files": "Summary plus re-reading the files the model predicts it still needs.",
+      "predict-messages": "Summary plus the original messages the model predicts are worth keeping.",
+    },
+  },
+  "enable-shell": { label: "Shell execution", help: "Allow run_shell_command. Destructive commands are still refused and risky ones ask for confirmation." },
+  "enable-subagents": { label: "Sub-agents", help: "Expose built-in sub-agent tools that delegate work to nested sessions." },
+  "enable-skills": { label: "Skills", help: "Expose .mini skills tools, including run_skill (Python execution in the skill directory)." },
+  "sudo": { label: "Sudo mode", help: "Skip permission prompts for non-destructive tool calls. DENY-tier commands are still blocked." },
+  "ask-permission": { label: "Ask permission", help: "Ask for approval before every tool call." },
+  "background": { label: "Background tasks", help: "Allow long-running shell commands and sub-agents via the background tool." },
+  "tool-timeout": { label: "Tool timeout (seconds)", help: "Wall-clock limit for a single tool call.", numeric: true, min: 0 },
+  "llm-timeout": { label: "LLM timeout (seconds)", help: "HTTP timeout for model server requests.", numeric: true, min: 0 },
+  "verbose": { label: "Verbose output", help: "Show full tool parameters/results and informational notes." },
+  "runtime-strategy": {
+    label: "Recovery strategy",
+    help: "How the loop reacts when a tool call fails repeatedly.",
+    choices: {
+      "normal": "No automatic recovery prompts.",
+      "prompt-change": "After 3 consecutive failures, prompt the model to rethink its approach.",
+      "prompt-change-plan": "Same as prompt-change, and also start a fresh plan for the current goal.",
+    },
+  },
+  "dynamic-todo-tracking": { label: "Todo tracking", help: "Expose todo_write / todo_update / todo_list backed by a session-local todo list." },
+  "auto-mode": { label: "Auto mode", help: "Keep calling the model through tool steps until no tool calls remain." },
+  "scratchpad": { label: "Scratchpad", help: "Give the agent .mini/SCRATCHPAD.md and permission to create scratch files." },
+};
+
+function settingMeta(name) {
+  return SETTING_META[name] || { label: name, help: "" };
+}
+
 async function openSettingsModal() {
   const chat = store.chat;
   if (!chat) return;
-  openModal(`${modalHead("Session settings", "These values are stored by mini-code with this session.")}
+  const providerList = providers();
+  openModal(`${modalHead("Session settings", "All mini-code session settings, strategies and limits are stored with this session.")}
+    ${providerList.length ? `<div class="provider-apply">
+      <label class="field-label" for="settings-provider">Apply a global model provider</label>
+      <div class="inline-row">
+        <select id="settings-provider" class="input">
+          ${providerList.map((p) => `<option value="${escapeHtml(p.id)}" ${p.id === (chat.provider_id || store.state.default_provider) ? "selected" : ""}>${escapeHtml(p.name)}${p.has_api_key ? " · key saved" : ""} — ${escapeHtml(providerSummary(p))}</option>`).join("")}
+        </select>
+        <button class="ghost-btn" id="settings-apply-provider" type="button">Apply</button>
+      </div>
+      <div class="help">Replaces this session's model, server URL and saved API key with the provider's values.</div>
+    </div>` : `<div class="provider-apply"><span class="field-label">Model providers</span><div class="help">No global providers configured yet. Use <strong>Providers</strong> in the sidebar to save reusable model endpoints.</div></div>`}
     <div id="settings-body"><div class="modal-busy">Loading settings…</div></div>
     <div id="settings-error" class="form-error hidden"></div>
     <div class="modal-actions">
@@ -1170,6 +1316,26 @@ async function openSettingsModal() {
       <button class="ghost-btn" data-modal-close>Cancel</button>
       <button class="primary-btn" id="settings-save" disabled>Save changes</button>
     </div>`, { wide: true });
+  const applyBtn = $("#settings-apply-provider");
+  if (applyBtn) {
+    applyBtn.addEventListener("click", async () => {
+      const providerId = $("#settings-provider").value;
+      if (!providerId) return;
+      applyBtn.disabled = true;
+      applyBtn.textContent = "Applying…";
+      try {
+        await api.applyProvider(chat.id, providerId);
+        toast("Provider applied to session", "ok");
+        await openSettingsModal();
+      } catch (err) {
+        applyBtn.disabled = false;
+        applyBtn.textContent = "Apply";
+        const box = $("#settings-error");
+        if (box) { box.textContent = err.message; box.classList.remove("hidden"); }
+        else toast(err.message, "error");
+      }
+    });
+  }
   let settings = [];
   try {
     const data = await api.settings(chat.id);
@@ -1192,40 +1358,91 @@ async function openSettingsModal() {
   };
   const renderRow = (row) => {
     const name = row.name;
+    const meta = settingMeta(name);
     const value = String(row.value == null ? "" : row.value);
+    const fullRow = (control, help) => `<div class="setting-row">
+      <div class="setting-label">
+        <label for="set-${escapeHtml(name)}">${escapeHtml(meta.label)}</label>
+        <span class="setting-name">${escapeHtml(name)}${row.is_default ? " · default" : ""}</span>
+      </div>
+      <div class="setting-control">${control}<div class="setting-help" data-help="${escapeHtml(name)}">${escapeHtml(help)}</div></div>
+    </div>`;
     if (!row.mutable) {
-      return `<div class="setting-row"><label>${escapeHtml(name)}</label><span class="immutable">${escapeHtml(value)}</span></div>`;
+      return `<div class="setting-row"><div class="setting-label"><label>${escapeHtml(meta.label)}</label><span class="setting-name">${escapeHtml(name)}</span></div><span class="immutable">${escapeHtml(value)}</span></div>`;
     }
-    let control = "";
     if (name === "api-key") {
-      control = `<input class="input" type="password" data-setting="${escapeHtml(name)}" placeholder="${escapeHtml(row.display || "(not set)")}" autocomplete="off">`;
-    } else if (row.kind === "bool") {
-      control = `<input type="checkbox" data-setting="${escapeHtml(name)}" ${value === "on" ? "checked" : ""}>`;
-    } else if (row.kind === "choice" && (row.choices || []).length) {
-      control = `<select class="input" data-setting="${escapeHtml(name)}">
+      const isSet = row.value && row.value !== "(not set)";
+      const control = `<div class="key-row">
+        <input id="set-${escapeHtml(name)}" class="input" type="password" data-setting="${escapeHtml(name)}" placeholder="${isSet ? "saved — leave blank to keep" : "not set"}" autocomplete="off">
+        ${isSet ? `<button type="button" class="ghost-btn key-clear" id="settings-clear-key">Clear key</button>` : ""}
+      </div>`;
+      return fullRow(control, meta.help);
+    }
+    if (row.kind === "bool") {
+      const control = `<input id="set-${escapeHtml(name)}" type="checkbox" data-setting="${escapeHtml(name)}" ${value === "on" ? "checked" : ""}>`;
+      return fullRow(control, meta.help);
+    }
+    if (row.kind === "choice" && (row.choices || []).length) {
+      const descriptions = meta.choices || {};
+      const currentHelp = descriptions[value] || meta.help;
+      const control = `<select id="set-${escapeHtml(name)}" class="input" data-setting="${escapeHtml(name)}">
         ${row.choices.map((choice) => `<option value="${escapeHtml(choice)}" ${value === String(choice) ? "selected" : ""}>${escapeHtml(choice)}</option>`).join("")}
       </select>`;
-    } else {
-      const displayValue = value === "(derived)" || value === "(not set)" ? "" : value;
-      control = `<input class="input" data-setting="${escapeHtml(name)}" value="${escapeHtml(displayValue)}" placeholder="${escapeHtml(row.display || "")}" ${row.kind === "int" || row.kind === "float" ? 'inputmode="decimal"' : ""}>`;
+      return fullRow(control, currentHelp);
     }
-    return `<div class="setting-row">
-      <label for="set-${escapeHtml(name)}"><span class="setting-name">${escapeHtml(name)}</span>${escapeHtml((row.display || "").replace(/\s*\(default\)$/, ""))}</label>
-      ${control}
-    </div>`;
+    const displayValue = value === "(derived)" || value === "(not set)" ? "" : value;
+    const numeric = row.kind === "int" || row.kind === "float" || meta.numeric;
+    const attrs = [
+      `id="set-${escapeHtml(name)}"`,
+      `class="input${["model", "url"].includes(name) ? " mono" : ""}"`,
+      `data-setting="${escapeHtml(name)}"`,
+      `value="${escapeHtml(displayValue)}"`,
+      `placeholder="${escapeHtml(row.display || "")}"`,
+    ];
+    if (numeric) {
+      attrs.push('type="number"');
+      if (meta.min !== undefined) attrs.push(`min="${meta.min}"`);
+      if (row.kind === "float" || meta.step) attrs.push(`step="${meta.step || "any"}"`);
+    }
+    return fullRow(`<input ${attrs.join(" ")}>`, meta.help);
   };
   $("#settings-body").innerHTML = `<div class="settings-list">${Object.keys(groups).map((group) =>
     `<div class="settings-group"><h3>${escapeHtml(group)}</h3>${groups[group].map(renderRow).join("")}</div>`).join("")}</div>`;
+  const clearKeyBtn = $("#settings-clear-key");
+  if (clearKeyBtn) {
+    clearKeyBtn.addEventListener("click", () => {
+      changes["api-key"] = "";
+      const input = $("#set-api-key");
+      if (input) input.value = "";
+      clearKeyBtn.textContent = "Will clear";
+      clearKeyBtn.disabled = true;
+      updateSave();
+    });
+  }
   for (const input of $$("[data-setting]", $("#settings-body"))) {
     const name = input.dataset.setting;
     const row = settings.find((s) => s.name === name);
     if (!row) continue;
     if (input.type === "checkbox") {
       input.addEventListener("change", () => { changes[name] = input.checked ? "on" : "off"; updateSave(); });
+    } else if (input.tagName === "SELECT") {
+      input.addEventListener("change", () => {
+        changes[name] = input.value;
+        const helpNode = $(`[data-help="${name}"]`, $("#settings-body"));
+        if (helpNode) {
+          const meta = settingMeta(name);
+          helpNode.textContent = (meta.choices && meta.choices[input.value]) || meta.help || "";
+        }
+        updateSave();
+      });
     } else {
       input.addEventListener("input", () => {
-        if (input.value === "") delete changes[name];
-        else changes[name] = input.value;
+        if (input.value === "") {
+          if (name === "api-key" && changes[name] === "") return;
+          delete changes[name];
+        } else {
+          changes[name] = input.value;
+        }
         updateSave();
       });
     }
@@ -1246,6 +1463,200 @@ async function openSettingsModal() {
       btn.disabled = false; btn.textContent = "Save changes";
     }
   });
+}
+
+// ---------------------------------------------------------------------------
+// global model providers modal
+// ---------------------------------------------------------------------------
+
+function providerDraftFrom(provider) {
+  return {
+    id: provider ? provider.id : "",
+    name: provider ? (provider.name || "") : "",
+    base_url: provider ? (provider.base_url || "") : "",
+    model: provider ? (provider.model || "") : "",
+    api_key: "",
+    has_api_key: !!(provider && provider.has_api_key),
+    api_key_hint: provider ? (provider.api_key_hint || "") : "",
+    clearKey: false,
+    set_default: provider ? store.state.default_provider === provider.id : !store.state.default_provider,
+  };
+}
+
+function openProvidersModal() {
+  const list = providers();
+  const selectedId = store.state.default_provider && providerById(store.state.default_provider)
+    ? store.state.default_provider : (list[0] ? list[0].id : null);
+  const existing = list.find((p) => p.id === selectedId) || null;
+  store.modalState = {
+    selectedId,
+    editingNew: !existing,
+    draft: providerDraftFrom(existing),
+    deleteArmed: false,
+  };
+  renderProvidersModal();
+}
+
+function renderProvidersModal() {
+  const ms = store.modalState;
+  if (!ms) return;
+  const list = providers();
+  const draft = ms.draft;
+  const isNew = ms.editingNew;
+  openModal(`${modalHead("Model providers", "Save reusable OpenAI-compatible endpoints and API keys globally for new sessions.")}
+    <div class="host-list">
+      ${list.map((provider) => `<div class="provider-item ${!isNew && ms.selectedId === provider.id ? "active" : ""}" data-provider-select="${escapeHtml(provider.id)}">
+        <span class="provider-name">${escapeHtml(provider.name)}</span>
+        <span class="provider-detail">${escapeHtml(provider.model || "server default model")} · ${escapeHtml(provider.base_url || "")}${provider.has_api_key ? " · key saved" : ""}</span>
+        ${store.state.default_provider === provider.id ? `<span class="default-star" title="Default provider">★</span>` : ""}
+      </div>`).join("") || `<div class="help">No providers yet. Add your first OpenAI-compatible endpoint below.</div>`}
+      <button class="ghost-btn" id="provider-add" type="button" style="align-self:flex-start">+ Add provider</button>
+    </div>
+    <div class="modal-section">
+      <div class="row2">
+        <div><label class="field-label" for="pf-name">Name</label><input id="pf-name" class="input" value="${escapeHtml(draft.name)}" placeholder="Local vLLM"></div>
+        <div><label class="field-label" for="pf-model">Model</label><input id="pf-model" class="input mono" value="${escapeHtml(draft.model)}" placeholder="deepseek-chat (optional)"></div>
+      </div>
+    </div>
+    <div class="modal-section">
+      <label class="field-label" for="pf-url">Base URL</label>
+      <input id="pf-url" class="input mono" value="${escapeHtml(draft.base_url)}" placeholder="http://localhost:30000 or https://api.deepseek.com">
+      <div class="help">SuperAgent passes this as mini-code's <code>--url</code>; the model becomes <code>--model</code>.</div>
+    </div>
+    <div class="modal-section">
+      <label class="field-label" for="pf-apikey">API key</label>
+      <div class="key-row">
+        <input id="pf-apikey" class="input" type="password" value="${escapeHtml(draft.api_key)}" placeholder="${draft.has_api_key && !draft.clearKey ? `saved (${draft.api_key_hint || "set"}) — leave blank to keep` : "optional"}" autocomplete="off" ${draft.clearKey ? "disabled" : ""}>
+        ${draft.has_api_key ? `<button type="button" class="ghost-btn key-clear" id="pf-clear-key">${draft.clearKey ? "Undo clear" : "Clear key"}</button>` : ""}
+      </div>
+      <div class="help">API keys are stored locally in <code>~/.config/superagent/config.json</code> (mode 0600) and are never returned to the browser.</div>
+    </div>
+    <div class="modal-section">
+      <label class="toggle" style="display:inline-flex"><input type="checkbox" id="pf-default" ${draft.set_default ? "checked" : ""}><span>Use as default provider for new sessions</span></label>
+    </div>
+    <div id="provider-error" class="form-error hidden"></div>
+    <div class="modal-actions">
+      ${!isNew && draft.id ? `<button class="ghost-btn" id="provider-delete" type="button">${ms.deleteArmed ? "Click again to delete" : "Delete"}</button>` : ""}
+      <span class="spacer"></span>
+      <button class="ghost-btn" data-modal-close>Close</button>
+      <button class="primary-btn" id="provider-save" type="button">${isNew ? "Add provider" : "Save provider"}</button>
+    </div>`, { wide: true });
+
+  const readDraft = () => {
+    const val = (id) => { const el = $(`#${id}`); return el ? el.value.trim() : ""; };
+    const def = $("#pf-default");
+    return {
+      ...ms.draft,
+      name: val("pf-name"),
+      base_url: val("pf-url"),
+      model: val("pf-model"),
+      api_key: val("pf-apikey"),
+      set_default: !!(def && def.checked),
+    };
+  };
+  const showError = (message) => {
+    const box = $("#provider-error");
+    if (!box) return;
+    box.textContent = message;
+    box.classList.remove("hidden");
+  };
+  const saveProvider = async () => {
+    const d = readDraft();
+    const box = $("#provider-error");
+    if (box) box.classList.add("hidden");
+    if (!d.name && !d.base_url) { showError("Give the provider a name and base URL."); return null; }
+    if (!d.base_url) { showError("Base URL is required (e.g. http://localhost:30000)."); return null; }
+    const payload = {
+      name: d.name || d.model || d.base_url,
+      base_url: d.base_url,
+      model: d.model,
+      set_default: d.set_default,
+    };
+    if (d.id) payload.id = d.id;
+    if (d.clearKey) payload.clear_api_key = true;
+    else if (d.api_key) payload.api_key = d.api_key;
+    try {
+      const res = await api.upsertProvider(payload);
+      store.state.providers = res.providers || [];
+      store.state.default_provider = res.default_provider || null;
+      ms.selectedId = res.provider.id;
+      ms.editingNew = false;
+      ms.deleteArmed = false;
+      ms.draft = providerDraftFrom(res.provider);
+      return res.provider.id;
+    } catch (err) {
+      showError(err.message);
+      return null;
+    }
+  };
+
+  for (const item of $$("[data-provider-select]")) {
+    item.addEventListener("click", () => {
+      const provider = providers().find((p) => p.id === item.dataset.providerSelect);
+      if (!provider) return;
+      ms.selectedId = provider.id;
+      ms.editingNew = false;
+      ms.deleteArmed = false;
+      ms.draft = providerDraftFrom(provider);
+      renderProvidersModal();
+    });
+  }
+  $("#provider-add").addEventListener("click", () => {
+    ms.selectedId = null;
+    ms.editingNew = true;
+    ms.deleteArmed = false;
+    ms.draft = providerDraftFrom(null);
+    renderProvidersModal();
+  });
+  $("#pf-default")?.addEventListener("change", () => {
+    const attrs = readDraft();
+    // Preserve any typed values on re-render? default checkbox is read on save;
+    // no re-render needed here.
+    ms.draft = { ...ms.draft, name: attrs.name, base_url: attrs.base_url, model: attrs.model, api_key: attrs.api_key, set_default: attrs.set_default };
+  });
+  const clearBtn = $("#pf-clear-key");
+  if (clearBtn) {
+    clearBtn.addEventListener("click", () => {
+      const d = readDraft();
+      ms.draft = { ...d, clearKey: !ms.draft.clearKey, api_key: "" };
+      renderProvidersModal();
+    });
+  }
+  $("#provider-save").addEventListener("click", async () => {
+    const btn = $("#provider-save");
+    btn.disabled = true; btn.textContent = "Saving…";
+    const id = await saveProvider();
+    if (id) {
+      toast("Provider saved", "ok");
+      renderProvidersModal();
+    } else {
+      btn.disabled = false; btn.textContent = isNew ? "Add provider" : "Save provider";
+    }
+  });
+  const deleteBtn = $("#provider-delete");
+  if (deleteBtn) {
+    deleteBtn.addEventListener("click", async () => {
+      if (!ms.deleteArmed) {
+        ms.deleteArmed = true;
+        renderProvidersModal();
+        return;
+      }
+      try {
+        const res = await api.deleteProvider(ms.draft.id);
+        store.state.providers = res.providers || [];
+        store.state.default_provider = res.default_provider || null;
+        ms.selectedId = store.state.default_provider || (store.state.providers[0] ? store.state.providers[0].id : null);
+        const next = providers().find((p) => p.id === ms.selectedId) || null;
+        ms.editingNew = !next;
+        ms.draft = providerDraftFrom(next);
+        ms.deleteArmed = false;
+        toast("Provider deleted", "ok");
+        renderProvidersModal();
+      } catch (err) {
+        showError(err.message);
+      }
+    });
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -1634,6 +2045,12 @@ function handleProtocolEvent(event) {
     refreshSessionsSafe();
     return;
   }
+  if (type === "provider") {
+    chat.provider_id = event.provider_id || null;
+    renderHeader();
+    renderDrawer();
+    return;
+  }
   if (type === "transport") {
     chat.transport = { status: event.status, message: event.message, detail: event.detail };
     if (["reconnecting", "disconnected", "error", "closed"].includes(event.status)) chat.connected = false;
@@ -1910,6 +2327,8 @@ function bindEvents() {
   els["hosts-btn"].addEventListener("click", () => openHostsModal());
   els["refresh-sessions"].addEventListener("click", () => loadSessions());
   els["settings-btn"].addEventListener("click", () => openSettingsModal());
+  els["providers-btn"].addEventListener("click", () => openProvidersModal());
+  els["topbar-settings-btn"].addEventListener("click", () => openSettingsModal());
   els["theme-toggle"].addEventListener("click", cycleTheme);
   els["drawer-toggle"].addEventListener("click", () => {
     if (!store.chat) return;

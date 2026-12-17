@@ -20,11 +20,15 @@ fast web UI served from your own machine and shown in a native window.
 
 | Chat — solar night theme | Chat — light theme |
 | --- | --- |
-| ![Chat in the solar night theme](docs/screenshots/chat-dark.jpg) | ![Chat in the light theme](docs/screenshots/chat-light.jpg) |
+| ![Chat in the solar night theme](https://raw.githubusercontent.com/ai-nikolai/SuperAgent/main/docs/screenshots/chat-dark.jpg) | ![Chat in the light theme](https://raw.githubusercontent.com/ai-nikolai/SuperAgent/main/docs/screenshots/chat-light.jpg) |
 
 | Context drawer | New session |
 | --- | --- |
-| ![Context drawer showing session info, tokens and context window](docs/screenshots/context-drawer-dark.jpg) | ![New session options dialog](docs/screenshots/new-session-dark.jpg) |
+| ![Context drawer showing session info, tokens and context window](https://raw.githubusercontent.com/ai-nikolai/SuperAgent/main/docs/screenshots/context-drawer-dark.jpg) | ![New session options dialog](https://raw.githubusercontent.com/ai-nikolai/SuperAgent/main/docs/screenshots/new-session-dark.jpg) |
+
+| Session settings | Global model providers |
+| --- | --- |
+| ![Full session settings menu with strategies and options](https://raw.githubusercontent.com/ai-nikolai/SuperAgent/main/docs/screenshots/session-settings-dark.jpg) | ![Global model providers configuration](https://raw.githubusercontent.com/ai-nikolai/SuperAgent/main/docs/screenshots/model-providers-dark.jpg) |
 
 - **Zero required Python dependencies** — stdlib HTTP/SSE server + vanilla
   HTML/CSS/JS UI, with a bundled compatible mini-code runtime fallback so
@@ -38,9 +42,18 @@ fast web UI served from your own machine and shown in a native window.
 - **Automatic reconnect** — if a local process crashes or an SSH connection
   drops, SuperAgent restarts it with `--restore-session <id>` and restores the
   transcript from mini-code's persisted session.
+- **Full session settings** — every mini-code setting in one menu: model and
+  connection, generation limits, plan strategy and verification/nudge options,
+  compaction strategy, tool/permission flags, runtime recovery strategy, todo
+  tracking and scratchpad, each with a plain-language description and strategy
+  explanations.
+- **Global model providers** — save reusable OpenAI-compatible endpoints
+  (name, base URL, model, API key) with a default for new sessions; pick one
+  when starting a chat or apply it live to an existing session. Keys stay
+  local in the 0600 config file and are never returned to the browser.
 - **Really minimal UI** — a session rail, streaming transcript with tool cards
   and diffs, inline permission prompts, a context drawer (plan, todos,
-  background tasks, tokens, context window) and session settings.
+  background tasks, tokens, context window) and context-aware settings overlays.
 
 ## Requirements
 
@@ -154,9 +167,13 @@ on every push, pull request and manual dispatch:
    a card appears above the composer with **Allow / Deny** (and choices/inputs
    for other prompts).
 4. Use the **Context** drawer for the plan/goal, todo list, background tasks,
-   token usage and context-window occupancy. **Session settings** edits
-   mini-code's per-session settings (model, URL, API key, plan, shell,
-   subagents, compaction, ...).
+   token usage and context-window occupancy. Open **Session settings** (gear
+   in the top bar or the sidebar) for every mini-code setting: model/URL/key
+   (or apply a global provider), generation limits, plan strategy +
+   strict verification + nudge options, compaction strategy, shell/subagent/
+   skill/permission flags, runtime recovery strategy, todo tracking, scratchpad
+   and display. Use **Providers** in the sidebar to manage global model
+   endpoints and choose the default for new sessions.
 5. Slash commands like `/help`, `/plan`, `/context`, `/todo`, `/background`,
    `/history`, `/reset`, `/image` work in the composer just as in the CLI.
 
@@ -211,7 +228,7 @@ environment and are not returned by the API.
 ```
 superagent/
   __main__.py    CLI: starts the local server and the native shell
-  config.py      ~/.config/superagent/config.json (hosts, preferences)
+  config.py      ~/.config/superagent/config.json (hosts, providers, preferences)
   hosts.py       local / SSH spawn specs, SSH probe + ControlMaster options,
                  remote zero-dependency zipapp builder/uploader, session list
   protocol.py    NDJSON ProtocolConnection over a subprocess
@@ -225,6 +242,7 @@ superagent/
 scripts/
   build_app.py   PyInstaller single-file app build + smoke tests
   app_entry.py   frozen-app launcher
+docs/screenshots/ real UI screenshots used in this README
 ```
 
 - The HTTP server binds `127.0.0.1` and requires a random per-launch token
