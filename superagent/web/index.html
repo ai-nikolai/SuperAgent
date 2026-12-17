@@ -11,10 +11,10 @@
 <div id="app" class="app">
   <aside class="sidebar" id="sidebar">
     <div class="sidebar-head">
-      <div class="brand">
+      <button class="brand" id="brand-home" type="button" title="Home & settings" aria-label="Home and settings">
         <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" fill="currentColor"/></svg></span>
         <span class="brand-name">SuperAgent</span>
-      </div>
+      </button>
       <button class="icon-btn" id="sidebar-close" title="Hide sidebar" aria-label="Hide sidebar">‹</button>
     </div>
     <button class="new-chat-btn" id="new-chat-btn"><span class="plus">+</span> New session</button>
@@ -65,7 +65,8 @@
     <div class="transport-banner hidden" id="transport-banner"></div>
 
     <div class="workspace">
-      <section class="chat-pane">
+      <section class="home-view hidden" id="home-view"></section>
+      <section class="chat-pane" id="chat-pane">
         <div class="transcript" id="transcript"></div>
         <div class="composer-wrap">
           <div class="pending-host hidden" id="pending-host"></div>

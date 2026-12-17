@@ -1,6 +1,6 @@
 [project]
 name = "superagent-desktop"
-version = "0.1.7"
+version = "0.1.8"
 description = "SuperAgent - a minimal local desktop app for mini-code (local and SSH hosts, bundled runtime fallback)"
 readme = "README.md"
 requires-python = ">=3.10"

@@ -897,6 +897,10 @@ class Manager:
                         "remote_working_dir"):
                 if key in payload:
                     merged[key] = str(payload.get(key) or "")
+            if payload.get("clear_ssh_password"):
+                merged["ssh_password"] = ""
+            elif str(payload.get("ssh_password") or ""):
+                merged["ssh_password"] = str(payload.get("ssh_password"))
             if "port" in payload:
                 port = payload.get("port")
                 merged["port"] = int(port) if str(port or "").strip() else None
@@ -910,6 +914,7 @@ class Manager:
                     if str(k).strip()
                 }
             merged.setdefault("environment", {})
+            merged.setdefault("ssh_password", "")
             for key in ("workdir", "python", "mini_code_command",
                         "mini_code_source", "extra_args", "ssh_target",
                         "identity_file", "ssh_options"):
@@ -926,7 +931,6 @@ class Manager:
             # Replace the raw dict in the list so it holds the merged host.
             index = hosts.index(existing)
             hosts[index] = merged
-            self.config["last_host"] = merged["id"]
             config_mod.save_config(self.config)
         hosts_mod.clear_remote_cache()
         return config_mod.public_host(merged)

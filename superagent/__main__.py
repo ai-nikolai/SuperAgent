@@ -81,8 +81,24 @@ def _wait_for_pid(pid):
         time.sleep(0.5)
 
 
+def _run_ssh_askpass():
+    path = os.environ.get("SUPERAGENT_SSH_ASKPASS_FILE", "")
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            password = handle.read()
+    except OSError:
+        return 1
+    sys.stdout.write(password)
+    if not password.endswith("\n"):
+        sys.stdout.write("\n")
+    sys.stdout.flush()
+    return 0
+
+
 def main(argv=None):
     raw_argv = list(sys.argv[1:] if argv is None else argv)
+    if raw_argv and raw_argv[0] == "--ssh-askpass":
+        return _run_ssh_askpass()
     if raw_argv and raw_argv[0] == "--mini-code-worker":
         return _run_mini_code_worker(raw_argv[1:])
     args = parse_args(raw_argv)

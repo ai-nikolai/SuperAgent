@@ -253,6 +253,7 @@ const store = {
   openTools: new Set(),
   pendingDraft: null,
   pendingCommand: null,
+  showHome: true,
   refreshTimer: null,
   modal: null,
   modalState: null,
@@ -265,6 +266,7 @@ function cacheEls() {
     "app", "sidebar", "sidebar-close", "sidebar-open", "sidebar-scrim",
     "new-chat-btn", "host-select", "hosts-btn", "refresh-sessions",
     "sessions-list", "settings-btn", "providers-btn", "app-version",
+    "brand-home", "home-view", "chat-pane",
     "chat-title", "chat-meta", "context-meter", "context-fill",
     "context-percent", "drawer-toggle", "topbar-settings-btn",
     "update-btn", "update-btn-text", "theme-toggle", "transport-banner",
@@ -406,12 +408,12 @@ function hostLabel(hostId) {
 
 function renderHeader() {
   const chat = store.chat;
-  if (!chat) {
-    els["chat-title"].textContent = "SuperAgent";
-    els["chat-meta"].innerHTML = "";
+  if (store.showHome || !chat) {
+    els["chat-title"].textContent = "Home";
+    els["chat-meta"].innerHTML = "<span>Settings · Hosts · Providers · Updates</span>";
     els["context-meter"].classList.add("hidden");
     els["drawer-toggle"].disabled = true;
-    els["settings-btn"].disabled = true;
+    els["settings-btn"].disabled = !chat;
     if (els["topbar-settings-btn"]) els["topbar-settings-btn"].disabled = true;
     return;
   }
@@ -450,7 +452,7 @@ function renderHeader() {
 function renderTransportBanner() {
   const banner = els["transport-banner"];
   const chat = store.chat;
-  if (!chat) { banner.classList.add("hidden"); return; }
+  if (!chat || store.showHome) { banner.classList.add("hidden"); return; }
   const transport = chat.transport || {};
   const status = transport.status || (chat.connected ? "connected" : "connecting");
   let message = "";
@@ -1143,7 +1145,7 @@ function openNewChatModal(prefill = {}) {
   const customUrl = options.url || "";
   const initialModel = initialProvider ? (initialProvider.model || "") : customModel;
   const initialUrl = initialProvider ? (initialProvider.base_url || "") : customUrl;
-  const initialApiKey = initialProvider ? "" : (options.api_key || "");
+  const initialApiKey = "";
   const initialProviderHelp = initialProvider
     ? `Model and server URL come from ${initialProvider.name}${initialProvider.has_api_key ? "; its saved API key will be used unless overridden" : ""}.`
     : (providerList.length
@@ -1227,7 +1229,7 @@ function openNewChatModal(prefill = {}) {
     } else {
       modelInput.value = customModel;
       urlInput.value = customUrl;
-      keyInput.value = options.api_key || "";
+      keyInput.value = "";
       keyInput.placeholder = "leave blank to use stored key";
       help.textContent = providers().length
         ? "Uses this session's mini-code settings unless overridden below."
@@ -1235,6 +1237,15 @@ function openNewChatModal(prefill = {}) {
     }
   };
   $("#nc-provider").addEventListener("change", syncProviderFields);
+  $("#nc-host").addEventListener("change", () => {
+    const chosen = hostById($("#nc-host").value);
+    const ssh = !!(chosen && chosen.kind === "ssh");
+    const workdirInput = $("#nc-workdir");
+    workdirInput.placeholder = ssh ? "/home/you/project" : "/path/to/project";
+    const help = workdirInput.parentElement.querySelector(".help");
+    if (help) help.textContent = "mini-code’s filesystem sandbox and shell start here." + (ssh ? " Use a path on the remote machine." : "");
+    if (ssh && chosen.workdir && !workdirInput.value.trim()) workdirInput.value = chosen.workdir;
+  });
   $("#nc-refresh-providers").addEventListener("click", async () => {
     const btn = $("#nc-refresh-providers");
     const select = $("#nc-provider");
@@ -1282,7 +1293,9 @@ function openNewChatModal(prefill = {}) {
       ["extra_args", $("#nc-extra").value.trim()],
     ];
     for (const [key, value] of extraFields) if (value) opts[key] = value;
-    localStorage.setItem("sa.options", JSON.stringify(opts));
+    const savedOpts = { ...opts };
+    delete savedOpts.api_key;
+    localStorage.setItem("sa.options", JSON.stringify(savedOpts));
     const workdirValue = $("#nc-workdir").value.trim();
     const payload = {
       host_id: chosenHost,
@@ -1492,6 +1505,10 @@ async function openSettingsModal() {
           delete changes[name];
         } else {
           changes[name] = input.value;
+          if (name === "api-key") {
+            const clearBtn = $("#settings-clear-key");
+            if (clearBtn) { clearBtn.textContent = "Clear key"; clearBtn.disabled = false; }
+          }
         }
         updateSave();
       });
@@ -1637,6 +1654,7 @@ function renderProvidersModal() {
       ms.deleteArmed = false;
       ms.draft = providerDraftFrom(res.provider);
       renderComposerProvider();
+      if (store.showHome) renderHome();
       return res.provider.id;
     } catch (err) {
       showError(err.message);
@@ -1669,6 +1687,7 @@ function renderProvidersModal() {
     btn.classList.add("spinning");
     try {
       const res = await refreshProviderState();
+      if (store.showHome) renderHome();
       const available = providers();
       const preferred = (keepId && available.some((p) => p.id === keepId))
         ? keepId
@@ -1732,6 +1751,7 @@ function renderProvidersModal() {
         ms.draft = providerDraftFrom(next);
         ms.deleteArmed = false;
         toast("Provider deleted", "ok");
+        if (store.showHome) renderHome();
         renderProvidersModal();
       } catch (err) {
         showError(err.message);
@@ -1902,6 +1922,9 @@ function hostDraftFrom(host) {
     mini_code_command: host ? (host.mini_code_command || "") : "",
     mini_code_source: host ? (host.mini_code_source || "") : "",
     extra_args: host ? (host.extra_args || "") : "",
+    ssh_password: "",
+    has_ssh_password: !!(host && host.has_ssh_password),
+    clearPassword: false,
   };
 }
 
@@ -1927,17 +1950,17 @@ function renderHostsModal() {
     <div class="host-list">
       ${list.map((host) => `<div class="host-item ${!isNew && ms.selectedId === host.id ? "active" : ""}" data-host-select="${escapeHtml(host.id)}">
         <span class="host-name">${escapeHtml(host.name)}</span>
-        <span class="host-kind">${host.kind === "ssh" ? escapeHtml(host.ssh_target || "ssh") : "local"}</span>
+        <span class="host-kind">${host.kind === "ssh" ? escapeHtml(host.ssh_target || "ssh") + (host.has_ssh_password ? " · password" : "") : "local"}</span>
       </div>`).join("")}
       <button class="ghost-btn" id="host-add" style="align-self:flex-start">+ Add host</button>
     </div>
     <div class="modal-section">
       <div class="row2">
         <div><label class="field-label" for="hf-name">Name</label><input id="hf-name" class="input" value="${escapeHtml(draft.name)}" placeholder="My server"></div>
-        <div><label class="field-label" for="hf-kind">Kind</label><select id="hf-kind" class="input">
+        <div><label class="field-label" for="hf-kind">Kind</label><select id="hf-kind" class="input" ${isNew ? "" : "disabled"}>
           <option value="local" ${draft.kind === "local" ? "selected" : ""}>Local machine</option>
           <option value="ssh" ${draft.kind === "ssh" ? "selected" : ""}>SSH remote</option>
-        </select></div>
+        </select>${isNew ? "" : '<div class="help">Kind is fixed for an existing host; add a new host to change it.</div>'}</div>
       </div>
     </div>
     ${draft.kind === "ssh" ? `
@@ -1946,13 +1969,21 @@ function renderHostsModal() {
         <div><label class="field-label" for="hf-target">SSH target</label><input id="hf-target" class="input mono" value="${escapeHtml(draft.ssh_target)}" placeholder="user@host or ~/.ssh/config alias"></div>
         <div><label class="field-label" for="hf-port">Port</label><input id="hf-port" class="input" value="${escapeHtml(draft.port)}" placeholder="22"></div>
       </div>
-      <div class="help">Uses the system <code>ssh</code> client with BatchMode, keepalives and a shared ControlMaster socket.</div>
+      <div class="help">Uses the system <code>ssh</code> client with keepalives, a shared ControlMaster socket${draft.has_ssh_password || draft.ssh_password ? " and the SSH_ASKPASS password helper" : " and BatchMode (key/agent auth)"}.</div>
     </div>
     <div class="modal-section">
       <div class="row2">
         <div><label class="field-label" for="hf-identity">Identity file</label><input id="hf-identity" class="input mono" value="${escapeHtml(draft.identity_file)}" placeholder="~/.ssh/id_ed25519"></div>
         <div><label class="field-label" for="hf-ssh-options">Extra ssh options</label><input id="hf-ssh-options" class="input mono" value="${escapeHtml(draft.ssh_options)}" placeholder="-o ProxyJump=bastion"></div>
       </div>
+    </div>
+    <div class="modal-section">
+      <label class="field-label" for="hf-password">SSH password / key passphrase</label>
+      <div class="key-row">
+        <input id="hf-password" class="input" type="password" value="${escapeHtml(draft.ssh_password || "")}" placeholder="${draft.has_ssh_password && !draft.clearPassword ? "saved — leave blank to keep" : "optional; blank uses ssh keys/agent"}" autocomplete="off" ${draft.clearPassword ? "disabled" : ""}>
+        ${draft.has_ssh_password ? `<button type="button" class="ghost-btn key-clear" id="hf-clear-password">${draft.clearPassword ? "Undo clear" : "Clear password"}</button>` : ""}
+      </div>
+      <div class="help">For password authentication or an encrypted key. Stored locally in <code>config.json</code> (mode 0600), never returned to the browser; BatchMode is disabled automatically when set.</div>
     </div>` : ""}
     <div class="modal-section">
       <label class="field-label" for="hf-workdir">${draft.kind === "ssh" ? "Remote working directory" : "Default working directory"}</label>
@@ -1962,7 +1993,7 @@ function renderHostsModal() {
     <div class="modal-section">
       <div class="row2">
         <div><label class="field-label" for="hf-python">Python</label><input id="hf-python" class="input mono" value="${escapeHtml(draft.python)}" placeholder="auto"></div>
-        <div><label class="field-label" for="hf-source">mini-code checkout (local)</label><input id="hf-source" class="input mono" value="${escapeHtml(draft.mini_code_source)}" placeholder="auto-detect sibling"></div>
+        <div><label class="field-label" for="hf-source">${draft.kind === "ssh" ? "Local mini-code checkout (for zipapp upload)" : "mini-code checkout (local)"}</label><input id="hf-source" class="input mono" value="${escapeHtml(draft.mini_code_source)}" placeholder="auto-detect sibling"></div>
       </div>
     </div>
     <div class="modal-section">
@@ -2005,6 +2036,8 @@ function renderHostsModal() {
       d.identity_file = val("hf-identity");
       d.ssh_options = val("hf-ssh-options");
       d.remote_zipapp = val("hf-zipapp") || ".local/share/superagent/mini_code.pyz";
+      d.ssh_password = val("hf-password");
+      d.clearPassword = !!ms.draft.clearPassword;
     }
     return d;
   };
@@ -2018,6 +2051,17 @@ function renderHostsModal() {
     const payload = { ...d };
     if (!payload.id) delete payload.id;
     if (payload.port === "") payload.port = null;
+    const clearPassword = !!payload.clearPassword;
+    delete payload.clearPassword;
+    delete payload.has_ssh_password;
+    if (clearPassword) {
+      payload.clear_ssh_password = true;
+      delete payload.ssh_password;
+    } else if (payload.ssh_password) {
+      payload.ssh_password = d.ssh_password;
+    } else {
+      delete payload.ssh_password;
+    }
     try {
       const res = await api.upsertHost(payload);
       ms.draft = hostDraftFrom(res.host);
@@ -2027,6 +2071,7 @@ function renderHostsModal() {
       if (!hosts().some((h) => h.id === store.activeHostId)) store.activeHostId = res.host.id;
       renderHostSelect();
       loadSessions();
+      if (store.showHome) renderHome();
       return res.host.id;
     } catch (err) {
       errBox.textContent = err.message;
@@ -2045,6 +2090,14 @@ function renderHostsModal() {
     if (draft.kind !== ms.draft.kind) ms.probe = null;
     renderHostsModal();
   });
+  const hostClearBtn = $("#hf-clear-password");
+  if (hostClearBtn) {
+    hostClearBtn.addEventListener("click", () => {
+      const d = readDraft();
+      ms.draft = { ...d, clearPassword: !ms.draft.clearPassword, ssh_password: "" };
+      renderHostsModal();
+    });
+  }
   $("#host-add").addEventListener("click", () => {
     ms.editingNew = true;
     ms.selectedId = null;
@@ -2127,6 +2180,7 @@ function renderHostsModal() {
         ms.probe = null;
         renderHostSelect();
         loadSessions();
+        if (store.showHome) renderHome();
         renderHostsModal();
         toast("Host deleted", "ok");
       } catch (err) {
@@ -2135,6 +2189,109 @@ function renderHostsModal() {
       }
     });
   }
+}
+
+// ---------------------------------------------------------------------------
+// home / combined settings page
+// ---------------------------------------------------------------------------
+
+function renderHome() {
+  const home = els["home-view"];
+  if (!home) return;
+  const chat = store.chat;
+  const state = chat ? (chat.state || {}) : {};
+  const host = chat ? hostById(chat.host_id) : null;
+  const provider = chat && chat.provider_id ? providerById(chat.provider_id) : null;
+  const themeLabel = store.theme === "auto" ? "System" : (store.theme === "light" ? "Light" : "Dark");
+  const defaultProvider = store.state.default_provider ? providerById(store.state.default_provider) : null;
+  const providerDesc = providers().length
+    ? `${providers().length} configured${defaultProvider ? " · default: " + defaultProvider.name : ""}`
+    : "Configure OpenAI-compatible endpoints";
+  const hostDesc = hosts().length
+    ? `${hosts().length} configured · local and SSH`
+    : "Add local or remote SSH hosts";
+  const activeHostName = activeHost() ? activeHost().name : "host";
+  const sessionCard = chat ? `
+    <div class="home-session-name">${escapeHtml(chat.title || "New session")}</div>
+    <div class="home-session-meta">${escapeHtml(host ? host.name : chat.host_id)} · ${escapeHtml(provider ? provider.name : "session settings")}${state.model ? " · " + escapeHtml(state.model) : ""}</div>
+    <div class="home-kv">
+      <span class="k">Workdir</span><span class="v">${escapeHtml(chat.workdir || state.allowed_dir || "—")}</span>
+      <span class="k">Session ID</span><span class="v">${escapeHtml(chat.mini_session_id || "starting…")}</span>
+      <span class="k">Permissions</span><span class="v">${escapeHtml(state.permissions || "—")}${state.plan_mode ? " · plan " + escapeHtml(state.plan_strategy || "") : ""}${state.compaction_strategy ? " · compaction " + escapeHtml(state.compaction_strategy) : ""}</span>
+    </div>
+    <div class="home-session-actions">
+      <button class="primary-btn" data-home-action="open-session">Open session</button>
+    </div>` : `
+    <div class="home-empty-note">No active session. Start a new one or choose a saved session from the sidebar.</div>
+    <button class="ghost-btn" data-home-action="new-chat">Start a new session</button>`;
+  home.innerHTML = `<div class="home-inner">
+    <div class="home-hero">
+      <span class="home-crescent" aria-hidden="true">${CRESCENT_SVG}</span>
+      <h1>SuperAgent</h1>
+      <p>A quiet, local-first desktop shell for mini-code. Manage hosts, model providers and session settings from one place, then get back to work.</p>
+      <div class="home-hero-actions">
+        <button class="primary-btn" data-home-action="new-chat">+ New session</button>
+        ${chat ? `<button class="ghost-btn" data-home-action="open-session">Return to session</button>` : ""}
+      </div>
+    </div>
+    <div class="home-grid">
+      <div class="home-card">
+        <h2>Settings</h2>
+        <button class="home-menu-btn" data-home-action="session-settings" ${chat ? "" : "disabled"}>
+          <span class="menu-icon">⚙</span>
+          <span class="menu-text"><span class="menu-title">Session settings</span><span class="menu-desc">${chat ? escapeHtml(collapse(chat.title || "Current session", 48)) + " · strategies, limits, tools" : "Start or open a session first"}</span></span>
+          <span class="menu-chevron">›</span>
+        </button>
+        <button class="home-menu-btn" data-home-action="providers">
+          <span class="menu-icon">◈</span>
+          <span class="menu-text"><span class="menu-title">Model providers</span><span class="menu-desc">${escapeHtml(providerDesc)}</span></span>
+          <span class="menu-chevron">›</span>
+        </button>
+        <button class="home-menu-btn" data-home-action="hosts">
+          <span class="menu-icon">⌂</span>
+          <span class="menu-text"><span class="menu-title">Hosts &amp; SSH</span><span class="menu-desc">${escapeHtml(hostDesc)}</span></span>
+          <span class="menu-chevron">›</span>
+        </button>
+        <button class="home-menu-btn" data-home-action="update">
+          <span class="menu-icon">⟳</span>
+          <span class="menu-text"><span class="menu-title">Updates</span><span class="menu-desc">v${escapeHtml(store.state.version || "")} · check PyPI &amp; install latest</span></span>
+          <span class="menu-chevron">›</span>
+        </button>
+        <button class="home-menu-btn" data-home-action="theme">
+          <span class="menu-icon">◐</span>
+          <span class="menu-text"><span class="menu-title">Appearance</span><span class="menu-desc">Theme: ${escapeHtml(themeLabel)}</span></span>
+          <span class="menu-chevron">›</span>
+        </button>
+      </div>
+      <div class="home-card">
+        <h2>Active session</h2>
+        ${sessionCard}
+        <div class="home-stats">
+          <span><strong>${hosts().length}</strong> host${hosts().length === 1 ? "" : "s"}</span>
+          <span><strong>${providers().length}</strong> provider${providers().length === 1 ? "" : "s"}</span>
+          <span><strong>${store.sessions.length}</strong> session${store.sessions.length === 1 ? "" : "s"} on ${escapeHtml(activeHostName)}</span>
+        </div>
+      </div>
+    </div>
+  </div>`;
+}
+
+function renderWorkspaceView() {
+  const showHome = store.showHome || !store.chat;
+  els["home-view"].classList.toggle("hidden", !showHome);
+  els["chat-pane"].classList.toggle("hidden", showHome);
+  if (showHome) {
+    renderHome();
+    if (store.drawerOpen) {
+      store.drawerOpen = false;
+      updateRefreshTimer();
+    }
+  }
+}
+
+function goHome() {
+  store.showHome = true;
+  renderAll();
 }
 
 // ---------------------------------------------------------------------------
@@ -2148,6 +2305,7 @@ function detachChat() {
   }
   store.chatId = null;
   store.chat = null;
+  store.showHome = true;
   store.sseConnected = false;
   store.sseDown = false;
   store.openTools = new Set();
@@ -2160,6 +2318,7 @@ function detachChat() {
 function applySnapshot(snapshot) {
   store.chatId = snapshot.id;
   store.chat = snapshot;
+  store.showHome = false;
   store.openTools = new Set();
   store.pendingCommand = null;
   localStorage.setItem("sa.chat", snapshot.id);
@@ -2546,7 +2705,11 @@ async function resumeSession(session) {
   if (!session) return;
   const host = activeHost();
   if (!host) return;
-  if (store.chat && store.chat.host_id === host.id && store.chat.mini_session_id === session.id) return;
+  if (store.chat && store.chat.host_id === host.id && store.chat.mini_session_id === session.id) {
+    store.showHome = false;
+    renderAll();
+    return;
+  }
   const workdir = session.allowed_dir || host.workdir || (host.kind === "ssh" ? "~" : "");
   toast("Opening session…");
   try {
@@ -2582,10 +2745,27 @@ function renderAll({ scroll = false } = {}) {
   renderPending();
   renderComposer();
   renderComposerProvider();
+  renderWorkspaceView();
   renderDrawer();
 }
 
 function bindEvents() {
+  els["brand-home"].addEventListener("click", goHome);
+  els["home-view"].addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-home-action]");
+    if (!btn || btn.disabled) return;
+    const action = btn.dataset.homeAction;
+    if (action === "new-chat") openNewChatModal();
+    else if (action === "open-session") { store.showHome = false; renderAll(); }
+    else if (action === "session-settings") {
+      if (store.chat) openSettingsModal();
+      else toast("Start or open a session first");
+    }
+    else if (action === "providers") openProvidersModal();
+    else if (action === "hosts") openHostsModal();
+    else if (action === "update") openUpdateModal();
+    else if (action === "theme") { cycleTheme(); renderHome(); }
+  });
   els["new-chat-btn"].addEventListener("click", () => openNewChatModal());
   els["host-select"].addEventListener("change", (e) => selectHost(e.target.value));
   els["hosts-btn"].addEventListener("click", () => openHostsModal());

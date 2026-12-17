@@ -42,6 +42,94 @@ class HostError(RuntimeError):
 
 
 # ---------------------------------------------------------------------------
+# SSH password / passphrase support (SSH_ASKPASS)
+# ---------------------------------------------------------------------------
+
+def _cache_root():
+    override = os.environ.get("SUPERAGENT_CACHE")
+    path = override or os.path.join(os.path.expanduser("~"), ".cache",
+                                    "superagent")
+    try:
+        os.makedirs(path, exist_ok=True)
+    except OSError:
+        path = tempfile.gettempdir()
+    return path
+
+
+def _askpass_wrapper():
+    """Create/return an executable askpass helper invoking SuperAgent."""
+    if getattr(sys, "frozen", False):
+        body = f"exec {shlex.quote(sys.executable)} --ssh-askpass \"$@\"\n"
+        key = "frozen:" + sys.executable
+    else:
+        package_parent = os.path.dirname(
+            os.path.dirname(os.path.abspath(__file__)))
+        body = (f"cd {shlex.quote(package_parent)} || exit 1\n"
+                f"exec {shlex.quote(sys.executable)} -m superagent "
+                "--ssh-askpass \"$@\"\n")
+        key = f"source:{sys.executable}:{package_parent}"
+    content = "#!/bin/sh\n" + body
+    digest = hashlib.sha1(content.encode("utf-8")).hexdigest()[:12]
+    path = os.path.join(_cache_root(), f"ssh-askpass-{digest}.sh")
+    if not os.path.isfile(path):
+        tmp = path + f".tmp-{os.getpid()}"
+        with open(tmp, "w", encoding="utf-8") as handle:
+            handle.write(content)
+        os.chmod(tmp, 0o700)
+        try:
+            os.replace(tmp, path)
+        except OSError:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+    return path
+
+
+def _prepare_ssh_env(host):
+    """Return ``(env, password_file)`` for password-authenticated SSH."""
+    password = str((host or {}).get("ssh_password") or "")
+    if not password:
+        return None, None
+    fd, pass_path = tempfile.mkstemp(prefix="ssh-pass-", suffix=".txt",
+                                     dir=_cache_root())
+    try:
+        os.chmod(pass_path, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(password)
+        wrapper = _askpass_wrapper()
+    except Exception:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        try:
+            os.unlink(pass_path)
+        except OSError:
+            pass
+        raise
+    env = dict(os.environ)
+    env["SSH_ASKPASS"] = str(wrapper)
+    env["SSH_ASKPASS_REQUIRE"] = "force"
+    env.setdefault("DISPLAY", ":0")
+    env["SUPERAGENT_SSH_ASKPASS_FILE"] = pass_path
+    return env, pass_path
+
+
+def _schedule_cleanup(path, delay=300.0):
+    if not path:
+        return
+    def cleanup():
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+    timer = threading.Timer(delay, cleanup)
+    timer.daemon = True
+    timer.start()
+
+
+# ---------------------------------------------------------------------------
 # generic helpers
 # ---------------------------------------------------------------------------
 
@@ -286,12 +374,18 @@ def ssh_base_command(host):
     target = str(host.get("ssh_target") or "").strip()
     if not target:
         raise HostError("SSH host has no target (expected user@host or alias)")
-    command = [
-        "ssh", "-T",
-        "-o", "BatchMode=yes",
+    command = ["ssh", "-T"]
+    if str(host.get("ssh_password") or ""):
+        # Password/passphrase auth needs the askpass helper; BatchMode would
+        # refuse to ask at all.
+        command += ["-o", "BatchMode=no", "-o", "NumberOfPasswordPrompts=1"]
+    else:
+        command += ["-o", "BatchMode=yes"]
+    command += [
         "-o", "ConnectTimeout=10",
         "-o", "ServerAliveInterval=15",
         "-o", "ServerAliveCountMax=3",
+        "-o", "StrictHostKeyChecking=accept-new",
     ]
     control = _ssh_control_path(host)
     command += [
@@ -333,15 +427,23 @@ def clear_remote_cache(host_id=None):
 
 def _ssh_run(host, remote_script, timeout=20, input_data=None):
     command = ssh_base_command(host) + [remote_script]
+    env, pass_file = _prepare_ssh_env(host)
     try:
         return subprocess.run(
-            command, input=input_data, capture_output=True, timeout=timeout)
+            command, input=input_data, capture_output=True, timeout=timeout,
+            env=env)
     except FileNotFoundError as exc:
         raise HostError("ssh executable not found on this machine") from exc
     except subprocess.TimeoutExpired as exc:
         raise HostError(
             f"ssh to {host.get('ssh_target')} timed out after {timeout}s"
         ) from exc
+    finally:
+        if pass_file:
+            try:
+                os.unlink(pass_file)
+            except OSError:
+                pass
 
 
 def _probe_script(host):
@@ -480,10 +582,13 @@ def spawn_spec(host, config, workdir=None, resume_session=None, options=None):
                              options=options, host=host)
         script = _remote_script(host, spec, workdir, args)
         cmd = ssh_base_command(host) + [script]
+        env, pass_file = _prepare_ssh_env(host)
+        if pass_file:
+            _schedule_cleanup(pass_file)
         return {
             "kind": "ssh",
             "cmd": cmd,
-            "env": None,
+            "env": env,
             "cwd": None,
             "workdir": workdir,
             "display": f"ssh {host.get('ssh_target')} ({spec.get('type')})",

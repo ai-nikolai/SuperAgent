@@ -38,7 +38,13 @@ fast web UI served from your own machine and shown in a native window.
   standalone Chromium `--app` window are supported as alternatives.
 - **Local and remote hosts** — every conversation is a mini-code process
   speaking the same JSON protocol over a local pipe or `ssh -T`. Sessions,
-  tools, permissions and files live on the host that owns the project.
+  tools, permissions and files live on the host that owns the project. SSH
+  hosts can authenticate with keys/agent or a saved password/passphrase
+  (handled through `SSH_ASKPASS`, never returned to the browser).
+- **Home and combined settings** — click **SuperAgent** in the top-left to
+  open the home page: a settings hub with entries for session settings, model
+  providers, hosts & SSH, updates and appearance, plus a summary of the active
+  session.
 - **Automatic reconnect** — if a local process crashes or an SSH connection
   drops, SuperAgent restarts it with `--restore-session <id>` and restores the
   transcript from mini-code's persisted session.
@@ -196,17 +202,22 @@ Add a host from the **Hosts** panel (gear icon next to the host picker):
 
 - **SSH target**: `user@host` or an `~/.ssh/config` alias.
 - **Port / identity file / extra ssh options** (e.g. `-o ProxyJump=bastion`).
+- **SSH password / key passphrase**: optional; stored locally in `config.json`
+  (mode 0600) and supplied to `ssh` via SuperAgent's `SSH_ASKPASS` helper.
+  Leave it blank to use keys/the ssh agent.
 - **Working directory**: a path on the remote machine (used as
   `--allowed-dir`). `~/...` is resolved on the remote side.
 - **Python**: remote interpreter name/path (default auto-detects
   `python3`, `python3.13`, ...).
 - **mini-code command override**: leave blank for auto-detection.
 
-SuperAgent uses the system `ssh` client with `BatchMode=yes`,
-`ConnectTimeout=10`, `ServerAliveInterval=15`/`ServerAliveCountMax=3` and a
-shared `ControlMaster` socket (`ControlPath` in `/tmp`), so multiple sessions
-to one host reuse a single connection. How to run mini-code remotely is
-probed once:
+SuperAgent uses the system `ssh` client with `ConnectTimeout=10`,
+`ServerAliveInterval=15`/`ServerAliveCountMax=3`,
+`StrictHostKeyChecking=accept-new` and a shared `ControlMaster` socket
+(`ControlPath` in `/tmp`), so multiple sessions to one host reuse a single
+connection. With no saved password it uses `BatchMode=yes`; when a password or
+key passphrase is saved it switches to `BatchMode=no` with one password
+prompt backed by `SSH_ASKPASS`. How to run mini-code remotely is probed once:
 
 1. an installed `mini-code` executable;
 2. an importable `python -m mini_code_cli` module;

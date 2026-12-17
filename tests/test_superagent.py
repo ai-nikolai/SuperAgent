@@ -224,6 +224,41 @@ class HostBuilderTest(SuperAgentBase):
                              hosts_mod.WORKDIR_PLACEHOLDER])
         self.assertIn('"$HOME"/.local/share/superagent/mini_code.pyz', cmd)
 
+    def test_ssh_password_uses_askpass_and_stays_private(self):
+        manager = Manager()
+        host = manager.upsert_host({
+            "kind": "ssh", "name": "Password Box",
+            "ssh_target": "me@example.com", "ssh_password": "s3cret",
+        })
+        self.assertTrue(host["has_ssh_password"])
+        self.assertNotIn("ssh_password", host)
+        stored = manager.get_host(host["id"])
+        self.assertEqual(stored["ssh_password"], "s3cret")
+        base = hosts_mod.ssh_base_command(stored)
+        self.assertIn("BatchMode=no", base)
+        self.assertIn("StrictHostKeyChecking=accept-new", base)
+        env, pass_file = hosts_mod._prepare_ssh_env(stored)
+        try:
+            self.assertTrue(os.path.exists(pass_file))
+            self.assertEqual(stat.S_IMODE(os.stat(pass_file).st_mode), 0o600)
+            out = __import__("subprocess").run(
+                [env["SSH_ASKPASS"], "Password:"], env=env,
+                capture_output=True, text=True, timeout=20)
+            self.assertEqual(out.returncode, 0, out.stderr)
+            self.assertEqual(out.stdout, "s3cret\n")
+        finally:
+            try:
+                os.unlink(pass_file)
+            except OSError:
+                pass
+        cleared = manager.upsert_host({
+            "id": host["id"], "kind": "ssh", "name": "Password Box",
+            "ssh_target": "me@example.com", "clear_ssh_password": True,
+        })
+        self.assertFalse(cleared["has_ssh_password"])
+        self.assertEqual(
+            manager.get_host(host["id"]).get("ssh_password"), "")
+
     def test_app_icon_assets_exist(self):
         for name in ("icon.png", "icon.ico", "icon.icns"):
             path = shell_mod._icon_file(name)

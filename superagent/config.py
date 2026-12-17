@@ -43,6 +43,7 @@ def _default_local_host():
         "mini_code_source": "",
         "extra_args": "",
         "environment": {},
+        "ssh_password": "",
     }
 
 
@@ -92,6 +93,7 @@ def _normalise_host(raw, index=0):
         "mini_code_source": str(raw.get("mini_code_source") or ""),
         "extra_args": str(raw.get("extra_args") or ""),
         "environment": {},
+        "ssh_password": "",
     }
     env = raw.get("environment")
     if isinstance(env, dict):
@@ -105,6 +107,7 @@ def _normalise_host(raw, index=0):
             "remote_zipapp": str(raw.get("remote_zipapp")
                                   or DEFAULT_REMOTE_ZIPAPP),
             "remote_working_dir": str(raw.get("remote_working_dir") or ""),
+            "ssh_password": str(raw.get("ssh_password") or ""),
         })
         try:
             if host["port"] is not None:
@@ -211,6 +214,8 @@ def public_host(host):
         # Values of env vars may be secrets; the UI only edits keys via the
         # config file / advanced form. Keep values out of state responses.
         result.pop("environment", None)
+    password = result.pop("ssh_password", "") or ""
+    result["has_ssh_password"] = bool(password)
     return result
 
 

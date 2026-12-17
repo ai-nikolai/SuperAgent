@@ -139,6 +139,13 @@ button { cursor: pointer; }
 .sidebar.collapsed { margin-left: -272px; }
 .sidebar-head { display: flex; align-items: center; justify-content: space-between; padding: 16px 14px 10px 16px; }
 .brand { display: flex; align-items: center; gap: 9px; font-weight: 650; font-size: 15px; letter-spacing: -0.01em; }
+.brand {
+  border: 0; background: transparent; color: inherit; padding: 4px 6px;
+  margin: -4px -6px; border-radius: 8px; cursor: pointer;
+  transition: background 120ms ease;
+}
+.brand:hover { background: var(--accent-soft); }
+.brand:hover .brand-name { color: var(--accent); }
 .brand-mark { color: var(--accent); width: 18px; height: 18px; display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; }
 .brand-mark svg { width: 18px; height: 18px; display: block; }
 .brand-name { color: var(--text); }
@@ -713,3 +720,55 @@ textarea.input { min-height: 70px; resize: vertical; font-family: var(--font-mon
 .refresh-btn { border: 1px solid var(--border); background: var(--bg); }
 .refresh-btn.spinning, #provider-refresh.spinning { animation: spin 700ms linear infinite; }
 .provider-list-actions { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+
+/* ---------- home / combined settings ---------- */
+.home-view { flex: 1; min-width: 0; overflow-y: auto; padding: 30px 26px 44px; }
+.home-inner { max-width: 880px; margin: 0 auto; }
+.home-hero { text-align: center; padding: 2vh 0 24px; }
+.home-hero .home-crescent { width: 56px; height: 56px; color: var(--accent); margin: 0 auto 12px; display: block; }
+.home-hero h1 { margin: 0 0 8px; font-size: 26px; letter-spacing: -0.025em; }
+.home-hero p { margin: 0 auto; max-width: 500px; color: var(--muted); font-size: 13.5px; line-height: 1.6; }
+.home-hero-actions { display: flex; gap: 8px; justify-content: center; margin-top: 16px; flex-wrap: wrap; }
+.home-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.home-card {
+  border: 1px solid var(--border); background: var(--panel); border-radius: 12px;
+  padding: 14px; box-shadow: var(--shadow-sm);
+}
+.home-card h2 {
+  margin: 0 0 9px; font-size: 10.5px; font-weight: 650;
+  letter-spacing: 0.07em; text-transform: uppercase; color: var(--faint);
+}
+.home-menu-btn {
+  display: flex; align-items: center; gap: 10px; width: 100%;
+  border: 1px solid var(--border); background: var(--bg); color: var(--text);
+  border-radius: 9px; padding: 9px 10px; margin-bottom: 7px; text-align: left;
+  transition: border-color 120ms ease, background 120ms ease;
+}
+.home-menu-btn:last-child { margin-bottom: 0; }
+.home-menu-btn:hover:not(:disabled) { border-color: var(--accent); background: var(--accent-soft); }
+.home-menu-btn:disabled { opacity: 0.45; cursor: default; }
+.home-menu-btn .menu-icon {
+  width: 27px; height: 27px; border-radius: 7px; flex: 0 0 auto;
+  background: var(--accent-soft); color: var(--accent);
+  display: inline-flex; align-items: center; justify-content: center; font-size: 14px;
+}
+.home-menu-btn .menu-text { flex: 1; min-width: 0; }
+.home-menu-btn .menu-title { display: block; font-size: 13px; font-weight: 620; }
+.home-menu-btn .menu-desc {
+  display: block; margin-top: 1px; font-size: 11.5px; color: var(--muted);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.home-menu-btn .menu-chevron { color: var(--faint); font-size: 12px; flex: 0 0 auto; }
+.home-session-name { font-size: 14px; font-weight: 620; margin-bottom: 4px; overflow-wrap: anywhere; }
+.home-session-meta { font-size: 11.5px; color: var(--muted); margin-bottom: 10px; overflow-wrap: anywhere; }
+.home-session-actions { display: flex; gap: 7px; flex-wrap: wrap; margin-top: 10px; }
+.home-empty-note { color: var(--muted); font-size: 12.5px; line-height: 1.55; margin-bottom: 10px; }
+.home-kv { display: grid; grid-template-columns: 74px 1fr; gap: 4px 9px; font-size: 12.2px; }
+.home-kv .k { color: var(--muted); }
+.home-kv .v { color: var(--text-soft); overflow-wrap: anywhere; }
+.home-stats { display: flex; gap: 16px; flex-wrap: wrap; margin-top: 12px; padding-top: 11px; border-top: 1px solid var(--border); font-size: 11.5px; color: var(--muted); }
+.home-stats strong { color: var(--text-soft); font-weight: 620; }
+@media (max-width: 760px) {
+  .home-grid { grid-template-columns: 1fr; }
+  .home-view { padding: 22px 16px 34px; }
+}
