@@ -86,6 +86,35 @@ fast web UI served from your own machine and shown in a native window.
   `swiftc` is unavailable, SuperAgent falls back to `pywebview` (optional
   extra), a Chromium `--app` window, or the default browser.
 
+## Install with curl (single-file command)
+
+On macOS or Linux, install the standalone single-file app (no Python required)
+with one command:
+
+```bash
+curl -fsSL https://ai-nikolai.github.io/install.sh | sh
+```
+
+It downloads the matching single-file build from GitHub Releases into
+`~/.local/bin/superagent` and verifies it with `--version`. Options:
+
+```bash
+# install a specific release
+curl -fsSL https://ai-nikolai.github.io/install.sh | sh -s -- --version 0.1.12
+# install somewhere else
+curl -fsSL https://ai-nikolai.github.io/install.sh | sh -s -- --dir "$HOME/bin"
+```
+
+Or set `SUPERAGENT_VERSION` / `SUPERAGENT_INSTALL_DIR`. On Windows (PowerShell):
+
+```powershell
+irm https://ai-nikolai.github.io/install.ps1 | iex
+```
+
+The scripts are also mirrored at the repository root (`install.sh`,
+`install.ps1`), and releases are built for Linux x86_64, macOS arm64, macOS
+x86_64 and Windows x64 by `.github/workflows/release.yml`.
+
 ## Install from PyPI
 
 The PyPI distribution is named **`superagent-desktop`** (the `superagent`

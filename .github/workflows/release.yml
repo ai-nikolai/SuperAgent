@@ -1,0 +1,103 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-app:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+          - os: macos-15-intel
+          - os: macos-latest
+          - os: windows-latest
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Install PyInstaller
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install pyinstaller
+
+      - name: Determine asset name
+        id: meta
+        shell: python
+        run: |
+          import os, platform, sys
+          system = platform.system().lower()
+          machine = platform.machine().lower()
+          if system == "darwin":
+              platform_name = "macos"
+              cpu = "arm64" if machine in ("arm64", "aarch64") else "x86_64"
+              asset = f"superagent-{platform_name}-{cpu}"
+              path = "dist/superagent"
+          elif system == "linux":
+              platform_name = "linux"
+              cpu = "arm64" if machine in ("arm64", "aarch64") else "x86_64"
+              asset = f"superagent-{platform_name}-{cpu}"
+              path = "dist/superagent"
+          elif os.name == "nt":
+              asset = "superagent-windows-x64.exe"
+              path = "dist/superagent.exe"
+          else:
+              raise SystemExit(f"unsupported build platform: {system} {machine}")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as handle:
+              handle.write(f"asset={asset}\n")
+              handle.write(f"path={path}\n")
+          print(f"{system}/{machine} -> {asset}")
+
+      - name: Build single-file app
+        run: python scripts/build_app.py
+
+      - name: Upload release binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.meta.outputs.asset }}
+          path: ${{ steps.meta.outputs.path }}
+          if-no-files-found: error
+
+  publish:
+    needs: build-app
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: release
+          merge-multiple: true
+
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            VERSION="$(python3 -c 'import re; print(re.search(r"version = \"([^\"]+)\"", open("pyproject.toml").read()).group(1))')"
+            TAG="v${VERSION}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          ls -lh release
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release/* --clobber
+          else
+            gh release create "$TAG" release/* \
+              --title "SuperAgent ${TAG#v}" \
+              --generate-notes \
+              --target "$GITHUB_SHA" \
+              --latest
+          fi
