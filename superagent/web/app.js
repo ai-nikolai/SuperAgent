@@ -205,6 +205,9 @@ const api = {
   setSettings: (id, changes) => api.request(`/api/chats/${encodeURIComponent(id)}/settings`, {
     method: "POST", body: { changes },
   }),
+  applyProvider: (id, providerId) => api.request(`/api/chats/${encodeURIComponent(id)}/apply-provider`, {
+    method: "POST", body: { provider_id: providerId },
+  }),
   refresh: (id) => api.request(`/api/chats/${encodeURIComponent(id)}/refresh`, {
     method: "POST", body: {},
   }),
@@ -264,8 +267,10 @@ function cacheEls() {
     "sessions-list", "settings-btn", "providers-btn", "app-version",
     "chat-title", "chat-meta", "context-meter", "context-fill",
     "context-percent", "drawer-toggle", "topbar-settings-btn",
-    "update-btn", "theme-toggle", "transport-banner", "transcript", "composer",
-    "composer-input", "composer-status", "queue-btn", "stop-btn", "send-btn",
+    "update-btn", "update-btn-text", "theme-toggle", "transport-banner",
+    "transcript", "composer", "composer-input", "composer-status",
+    "composer-provider-select", "composer-provider-refresh",
+    "queue-btn", "stop-btn", "send-btn",
     "pending-host", "drawer", "drawer-tabs", "drawer-refresh", "drawer-close",
     "drawer-body", "modal-backdrop", "modal", "toast-stack",
   ]) {
@@ -532,6 +537,51 @@ function autoGrowInput() {
   if (!input) return;
   input.style.height = "auto";
   input.style.height = Math.min(input.scrollHeight, 220) + "px";
+}
+
+function renderComposerProvider() {
+  const select = els["composer-provider-select"];
+  if (!select) return;
+  const chat = store.chat;
+  if (!chat) {
+    select.innerHTML = `<option value="">No session</option>`;
+    select.disabled = true;
+    select.dataset.sig = "";
+    return;
+  }
+  const list = providers();
+  const current = chat.provider_id || "";
+  const sig = JSON.stringify([current, list.map((p) => p.id),
+    store.state.default_provider, chat.connected]);
+  if (select.dataset.sig === sig) {
+    select.disabled = !list.length || !chat.connected;
+    return;
+  }
+  select.dataset.sig = sig;
+  if (!list.length) {
+    select.innerHTML = `<option value="">No providers — refresh</option>`;
+    select.value = "";
+    select.disabled = true;
+    return;
+  }
+  let options = "";
+  if (!current || !list.some((p) => p.id === current)) {
+    options += `<option value="">Session settings (manual)</option>`;
+  }
+  options += list.map((p) => `<option value="${escapeHtml(p.id)}" ${p.id === current ? "selected" : ""}>${escapeHtml(p.name)}${p.id === store.state.default_provider ? " (default)" : ""}</option>`).join("");
+  select.innerHTML = options;
+  select.value = current && list.some((p) => p.id === current) ? current : "";
+  select.disabled = !chat.connected;
+}
+
+async function refreshProviderState() {
+  const res = await api.providers();
+  store.state.providers = res.providers || [];
+  store.state.default_provider = res.default_provider || null;
+  const select = els["composer-provider-select"];
+  if (select) select.dataset.sig = "";
+  renderComposerProvider();
+  return res;
 }
 
 // ---------------------------------------------------------------------------
@@ -1586,6 +1636,7 @@ function renderProvidersModal() {
       ms.editingNew = false;
       ms.deleteArmed = false;
       ms.draft = providerDraftFrom(res.provider);
+      renderComposerProvider();
       return res.provider.id;
     } catch (err) {
       showError(err.message);
@@ -1617,9 +1668,7 @@ function renderProvidersModal() {
     btn.disabled = true;
     btn.classList.add("spinning");
     try {
-      const res = await api.providers();
-      store.state.providers = res.providers || [];
-      store.state.default_provider = res.default_provider || null;
+      const res = await refreshProviderState();
       const available = providers();
       const preferred = (keepId && available.some((p) => p.id === keepId))
         ? keepId
@@ -1676,6 +1725,7 @@ function renderProvidersModal() {
         const res = await api.deleteProvider(ms.draft.id);
         store.state.providers = res.providers || [];
         store.state.default_provider = res.default_provider || null;
+        renderComposerProvider();
         ms.selectedId = store.state.default_provider || (store.state.providers[0] ? store.state.providers[0].id : null);
         const next = providers().find((p) => p.id === ms.selectedId) || null;
         ms.editingNew = !next;
@@ -1693,6 +1743,21 @@ function renderProvidersModal() {
 // ---------------------------------------------------------------------------
 // update modal
 // ---------------------------------------------------------------------------
+
+function setUpdateButtonState(info) {
+  const btn = els["update-btn"];
+  const label = els["update-btn-text"];
+  if (!btn) return;
+  if (info && info.update_available) {
+    btn.classList.add("has-update");
+    if (label) label.textContent = `Update v${info.latest_version}`;
+    btn.title = `Update available: v${info.latest_version} — click to install`;
+  } else {
+    btn.classList.remove("has-update");
+    if (label) label.textContent = "Update";
+    btn.title = "Check for updates";
+  }
+}
 
 function renderUpdateModal(info, state = {}) {
   const current = info.current_version || store.state.version || "";
@@ -1803,13 +1868,7 @@ async function openUpdateModal(refresh = false) {
     return;
   }
   renderUpdateModal(info);
-  if (info.update_available) {
-    els["update-btn"].classList.add("has-update");
-    els["update-btn"].title = `Update available: v${info.latest_version}`;
-  } else if (!info.error) {
-    els["update-btn"].classList.remove("has-update");
-    els["update-btn"].title = "Check for updates";
-  }
+  if (!info.error) setUpdateButtonState(info);
 }
 
 // ---------------------------------------------------------------------------
@@ -2151,7 +2210,8 @@ function connectEvents(chatId) {
       store.sseConnected = true;
       store.sseDown = false;
       localStorage.setItem("sa.chat", chat.id);
-      renderHeader(); renderTransportBanner(); renderPending(); renderComposer(); renderDrawer();
+      renderHeader(); renderTransportBanner(); renderPending(); renderComposer();
+      renderComposerProvider(); renderDrawer();
       renderTranscript({ forceScroll: wasStick });
       return;
     }
@@ -2195,6 +2255,7 @@ function handleProtocolEvent(event) {
     chat.transport = event.transport || { status: "connected", message: "", detail: "" };
     store.sseDown = false;
     renderHeader(); renderTransportBanner(); renderPending(); renderComposer();
+    renderComposerProvider();
     renderTranscript({ forceScroll: true });
     renderDrawer();
     refreshSessionsSafe();
@@ -2203,6 +2264,7 @@ function handleProtocolEvent(event) {
   if (type === "provider") {
     chat.provider_id = event.provider_id || null;
     renderHeader();
+    renderComposerProvider();
     renderDrawer();
     return;
   }
@@ -2519,6 +2581,7 @@ function renderAll({ scroll = false } = {}) {
   renderTranscript({ forceScroll: scroll });
   renderPending();
   renderComposer();
+  renderComposerProvider();
   renderDrawer();
 }
 
@@ -2614,6 +2677,40 @@ function bindEvents() {
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
       e.preventDefault();
       submitComposer();
+    }
+  });
+  els["composer-provider-select"].addEventListener("change", async () => {
+    const select = els["composer-provider-select"];
+    const chat = store.chat;
+    if (!chat || !select.value) { renderComposerProvider(); return; }
+    const providerId = select.value;
+    const provider = providerById(providerId);
+    select.disabled = true;
+    try {
+      await api.applyProvider(chat.id, providerId);
+      chat.provider_id = providerId;
+      toast(`Using provider ${provider ? provider.name : providerId}`, "ok");
+      renderHeader();
+      renderDrawer();
+    } catch (err) {
+      toast(err.message, "error");
+    }
+    select.dataset.sig = "";
+    renderComposerProvider();
+    renderComposer();
+  });
+  els["composer-provider-refresh"].addEventListener("click", async () => {
+    const btn = els["composer-provider-refresh"];
+    btn.disabled = true;
+    btn.classList.add("spinning");
+    try {
+      await refreshProviderState();
+      toast("Providers refreshed", "ok");
+    } catch (err) {
+      toast(err.message, "error");
+    } finally {
+      btn.disabled = false;
+      btn.classList.remove("spinning");
     }
   });
   els["send-btn"].addEventListener("click", submitComposer);
@@ -2714,10 +2811,7 @@ async function boot() {
   window.addEventListener("focus", () => { if (store.activeHostId) refreshSessionsSafe(); });
   // Quietly check PyPI once at startup for an update badge.
   api.updateInfo().then((info) => {
-    if (info.update_available) {
-      els["update-btn"].classList.add("has-update");
-      els["update-btn"].title = `Update available: v${info.latest_version}`;
-    }
+    if (!info.error) setUpdateButtonState(info);
   }).catch(() => {});
 }
 

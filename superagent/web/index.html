@@ -54,7 +54,10 @@
         </div>
         <button class="ghost-btn" id="drawer-toggle" title="Session context" disabled>Context</button>
         <button class="icon-btn" id="topbar-settings-btn" title="Session settings" aria-label="Session settings" disabled>⚙</button>
-        <button class="icon-btn" id="update-btn" title="Check for updates" aria-label="Check for updates">⟳</button>
+        <button class="update-btn" id="update-btn" title="Check for updates" aria-label="Check for updates">
+          <span class="update-glyph" aria-hidden="true">⟳</span>
+          <span class="update-text" id="update-btn-text">Update</span>
+        </button>
         <button class="icon-btn" id="theme-toggle" title="Toggle theme" aria-label="Toggle theme">◐</button>
       </div>
     </header>
@@ -69,6 +72,10 @@
           <div class="composer" id="composer">
             <textarea id="composer-input" rows="1" placeholder="Message mini-code…  (/help for commands)" spellcheck="false" autocomplete="off"></textarea>
             <div class="composer-bar">
+              <div class="composer-provider">
+                <select id="composer-provider-select" title="Model provider for this session" aria-label="Model provider for this session" disabled></select>
+                <button type="button" class="icon-btn tiny" id="composer-provider-refresh" title="Refresh providers" aria-label="Refresh providers">↻</button>
+              </div>
               <div class="composer-hint" id="composer-status"></div>
               <div class="composer-buttons">
                 <button class="ghost-btn hidden" id="queue-btn" title="Queue this message for after the current turn">Send</button>

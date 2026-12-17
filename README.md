@@ -49,12 +49,14 @@ fast web UI served from your own machine and shown in a native window.
   explanations.
 - **Global model providers** — save any number of reusable OpenAI-compatible
   endpoints (name, base URL, model, API key) with a default for new sessions;
-  pick one when starting a chat, with a refresh button on the provider dropdown
-  and in the Providers panel. Keys stay local in the 0600 config file and are
-  never returned to the browser.
-- **In-app updates** — the update button in the top bar checks PyPI, shows
-  whether a newer release exists, installs it with `pip`, and relaunches the
-  server on the same port/token; the open window reloads into the new version.
+  pick one when starting a chat; in an active session the composer has a
+  provider selector and refresh button to switch providers live or reload
+  provider settings. Keys stay local in the 0600 config file and are never
+  returned to the browser.
+- **In-app updates** — the prominent **Update** button in the top bar checks
+  PyPI, highlights and shows the new version when available, installs it with
+  `pip`, and relaunches the server on the same port/token; the open window
+  reloads into the new version.
 - **Crescent app icon** — solar crescent icon in the favicon, UI, macOS
   Dock/WKWebView shell, Windows/Linux executable icon and single-file builds.
 - **Really minimal UI** — a session rail, streaming transcript with tool cards
