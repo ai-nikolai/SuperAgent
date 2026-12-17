@@ -935,6 +935,15 @@ class Manager:
         hosts_mod.clear_remote_cache()
         return config_mod.public_host(merged)
 
+    def set_host_password(self, host_id, password):
+        with self._lock:
+            host = config_mod.find_host(self.config, host_id)
+            if host is None:
+                raise NotFoundError(f"unknown host {host_id!r}")
+            host["ssh_password"] = str(password or "")
+            config_mod.save_config(self.config)
+            return config_mod.public_host(host)
+
     def delete_host(self, host_id):
         with self._lock:
             if host_id == "local":

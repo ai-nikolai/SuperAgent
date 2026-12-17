@@ -832,3 +832,32 @@ textarea.input { min-height: 70px; resize: vertical; font-family: var(--font-mon
 .appearance-name { display: block; font-size: 13px; font-weight: 620; }
 .appearance-desc { display: block; font-size: 11.5px; color: var(--muted); margin-top: 1px; }
 .appearance-check { color: var(--accent); font-weight: 700; font-size: 14px; width: 16px; text-align: center; }
+
+/* dynamic SSH askpass prompt */
+.askpass-host {
+  position: fixed; left: 0; right: 0; bottom: 22px; z-index: 95;
+  display: flex; justify-content: center; padding: 0 16px;
+  pointer-events: none;
+}
+.askpass-card {
+  pointer-events: auto; width: min(470px, 100%);
+  background: var(--panel); border: 1px solid var(--accent);
+  border-radius: 14px; box-shadow: var(--shadow-lg); padding: 14px 16px;
+}
+.askpass-title { display: flex; align-items: center; gap: 8px; font-weight: 620; font-size: 13px; margin-bottom: 6px; }
+.askpass-tag {
+  font-size: 10.5px; font-weight: 650; text-transform: uppercase;
+  letter-spacing: 0.05em; color: var(--accent); background: var(--accent-soft);
+  padding: 1px 6px; border-radius: 5px;
+}
+.askpass-prompt {
+  font-family: var(--font-mono); font-size: 11.8px; color: var(--muted);
+  margin-bottom: 8px; white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.askpass-card .input { margin-bottom: 8px; }
+.askpass-remember {
+  display: flex; align-items: center; gap: 6px; font-size: 12px;
+  color: var(--muted); margin-bottom: 10px; cursor: pointer; user-select: none;
+}
+.askpass-remember input { accent-color: var(--accent); margin: 0; }
+.askpass-actions { display: flex; justify-content: flex-end; gap: 8px; }

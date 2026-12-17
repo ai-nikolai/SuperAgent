@@ -220,6 +220,10 @@ const api = {
   }),
   updateInfo: (refresh = false) => api.request(`/api/update${refresh ? "?refresh=1" : ""}`),
   runUpdate: () => api.request("/api/update", { method: "POST", body: {} }),
+  sshPending: () => api.request("/api/ssh/pending"),
+  sshRespond: (id, value, remember) => api.request("/api/ssh/respond", {
+    method: "POST", body: { id, value, remember: !!remember },
+  }),
 };
 
 // ---------------------------------------------------------------------------
@@ -286,7 +290,7 @@ function cacheEls() {
     "composer-provider-select", "composer-provider-refresh",
     "queue-btn", "stop-btn", "send-btn",
     "pending-host", "drawer", "drawer-tabs", "drawer-refresh", "drawer-close",
-    "drawer-body", "modal-backdrop", "modal", "toast-stack",
+    "drawer-body", "modal-backdrop", "modal", "askpass-host", "toast-stack",
   ]) {
     els[id] = document.getElementById(id);
   }
@@ -2978,6 +2982,92 @@ function openExportSessionModal(session, hostId) {
 }
 
 // ---------------------------------------------------------------------------
+// dynamic SSH askpass prompts
+// ---------------------------------------------------------------------------
+
+let askpassPrompts = [];
+let askpassRenderedId = null;
+let askpassPollBusy = false;
+
+async function pollAskpass() {
+  if (askpassPollBusy) return;
+  askpassPollBusy = true;
+  try {
+    const data = await api.sshPending();
+    askpassPrompts = data.prompts || [];
+    renderAskpass();
+  } catch { /* server may be restarting */ }
+  finally {
+    askpassPollBusy = false;
+  }
+}
+
+function renderAskpass() {
+  const container = els["askpass-host"];
+  if (!container) return;
+  if (!askpassPrompts.length) {
+    container.classList.add("hidden");
+    container.innerHTML = "";
+    askpassRenderedId = null;
+    return;
+  }
+  const req = askpassPrompts[0];
+  if (askpassRenderedId === req.id && container.querySelector("[data-askpass-id]")) {
+    container.classList.remove("hidden");
+    return;
+  }
+  askpassRenderedId = req.id;
+  const requestingHost = req.host_id ? hostById(req.host_id) : null;
+  container.classList.remove("hidden");
+  container.innerHTML = `<div class="askpass-card" data-askpass-id="${escapeHtml(req.id)}">
+    <div class="askpass-title"><span class="askpass-tag">SSH</span> Authentication required${requestingHost ? " · " + escapeHtml(requestingHost.name) : ""}</div>
+    <div class="askpass-prompt">${escapeHtml(req.prompt || "Password:")}</div>
+    <input id="askpass-input" class="input" type="${req.rememberable ? "password" : "text"}" autocomplete="off" placeholder="Enter response">
+    ${req.rememberable ? `<label class="askpass-remember"><input id="askpass-remember" type="checkbox" checked> Remember password for this host</label>` : ""}
+    <div class="askpass-actions">
+      <button class="ghost-btn" id="askpass-cancel" type="button">Cancel</button>
+      <button class="primary-btn" id="askpass-submit" type="button">Continue</button>
+    </div>
+  </div>`;
+  const input = $("#askpass-input");
+  if (input) {
+    input.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        submitAskpass(req.id, false);
+      }
+    });
+    setTimeout(() => input.focus(), 20);
+  }
+  const cancel = $("#askpass-cancel");
+  if (cancel) cancel.addEventListener("click", () => submitAskpass(req.id, true));
+  const submit = $("#askpass-submit");
+  if (submit) submit.addEventListener("click", () => submitAskpass(req.id, false));
+}
+
+async function submitAskpass(promptId, cancelled) {
+  const input = $("#askpass-input");
+  const remember = $("#askpass-remember");
+  const value = cancelled ? null : (input ? input.value : "");
+  if (!cancelled && !value) { if (input) input.focus(); return; }
+  for (const id of ["askpass-submit", "askpass-cancel"]) {
+    const button = $(`#${id}`);
+    if (button) button.disabled = true;
+  }
+  try {
+    await api.sshRespond(promptId, value, !!(remember && remember.checked));
+    askpassRenderedId = null;
+    askpassPrompts = askpassPrompts.filter((prompt) => prompt.id !== promptId);
+    renderAskpass();
+    pollAskpass();
+  } catch (err) {
+    toast(err.message, "error");
+    askpassRenderedId = null;
+    renderAskpass();
+  }
+}
+
+// ---------------------------------------------------------------------------
 // global event wiring
 // ---------------------------------------------------------------------------
 
@@ -3222,6 +3312,9 @@ async function boot() {
       localStorage.removeItem("sa.chat");
     }
   }
+  // Dynamic SSH authentication/challenge prompts while the app is open.
+  pollAskpass();
+  setInterval(pollAskpass, 900);
   // Refresh sessions when the window regains focus.
   window.addEventListener("focus", () => { if (store.activeHostId) refreshSessionsSafe(); });
   // Quietly check PyPI once at startup for an update badge.

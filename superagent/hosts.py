@@ -41,6 +41,24 @@ class HostError(RuntimeError):
     """A host configuration, connection or remote bootstrap failure."""
 
 
+# Active dynamic askpass broker (set by the local SuperAgent server).
+_ASKPASS_BROKER = None
+
+
+def set_askpass_broker(host, port, token):
+    global _ASKPASS_BROKER
+    _ASKPASS_BROKER = {
+        "host": str(host),
+        "port": int(port),
+        "token": str(token),
+    }
+
+
+def clear_askpass_broker():
+    global _ASKPASS_BROKER
+    _ASKPASS_BROKER = None
+
+
 # ---------------------------------------------------------------------------
 # SSH password / passphrase support (SSH_ASKPASS)
 # ---------------------------------------------------------------------------
@@ -87,32 +105,43 @@ def _askpass_wrapper():
 
 
 def _prepare_ssh_env(host):
-    """Return ``(env, password_file)`` for password-authenticated SSH."""
+    """Return ``(env, password_file)`` for password-authenticated SSH.
+
+    A saved password is provided from a mode-0600 temporary file. When the
+    dynamic broker is available, ssh can also ask the UI for passwords, key
+    passphrases, OTPs and other keyboard-interactive challenges on demand.
+    """
     password = str((host or {}).get("ssh_password") or "")
-    if not password:
+    broker = dict(_ASKPASS_BROKER) if _ASKPASS_BROKER else None
+    if not password and not broker:
         return None, None
-    fd, pass_path = tempfile.mkstemp(prefix="ssh-pass-", suffix=".txt",
-                                     dir=_cache_root())
+    pass_path = None
     try:
-        os.chmod(pass_path, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            handle.write(password)
+        if password:
+            fd, pass_path = tempfile.mkstemp(
+                prefix="ssh-pass-", suffix=".txt", dir=_cache_root())
+            os.chmod(pass_path, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(password)
         wrapper = _askpass_wrapper()
     except Exception:
-        try:
-            os.close(fd)
-        except OSError:
-            pass
-        try:
-            os.unlink(pass_path)
-        except OSError:
-            pass
+        if pass_path:
+            try:
+                os.unlink(pass_path)
+            except OSError:
+                pass
         raise
     env = dict(os.environ)
     env["SSH_ASKPASS"] = str(wrapper)
     env["SSH_ASKPASS_REQUIRE"] = "force"
     env.setdefault("DISPLAY", ":0")
-    env["SUPERAGENT_SSH_ASKPASS_FILE"] = pass_path
+    env["SUPERAGENT_SSH_ASKPASS_HOST_ID"] = str((host or {}).get("id") or "")
+    if pass_path:
+        env["SUPERAGENT_SSH_ASKPASS_FILE"] = pass_path
+    if broker:
+        env["SUPERAGENT_SSH_ASKPASS_BROKER_HOST"] = broker["host"]
+        env["SUPERAGENT_SSH_ASKPASS_BROKER_PORT"] = str(broker["port"])
+        env["SUPERAGENT_SSH_ASKPASS_BROKER_TOKEN"] = broker["token"]
     return env, pass_path
 
 
@@ -375,10 +404,14 @@ def ssh_base_command(host):
     if not target:
         raise HostError("SSH host has no target (expected user@host or alias)")
     command = ["ssh", "-T"]
-    if str(host.get("ssh_password") or ""):
-        # Password/passphrase auth needs the askpass helper; BatchMode would
-        # refuse to ask at all.
-        command += ["-o", "BatchMode=no", "-o", "NumberOfPasswordPrompts=1"]
+    has_saved_password = bool(str(host.get("ssh_password") or ""))
+    if has_saved_password or _ASKPASS_BROKER is not None:
+        # Password/passphrase or dynamic interactive auth needs the askpass
+        # helper; BatchMode would refuse to ask at all.
+        prompts = 3 if (_ASKPASS_BROKER is not None
+                        and not has_saved_password) else 1
+        command += ["-o", "BatchMode=no",
+                    "-o", f"NumberOfPasswordPrompts={prompts}"]
     else:
         command += ["-o", "BatchMode=yes"]
     command += [

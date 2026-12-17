@@ -259,6 +259,67 @@ class HostBuilderTest(SuperAgentBase):
         self.assertEqual(
             manager.get_host(host["id"]).get("ssh_password"), "")
 
+    def test_dynamic_ssh_askpass_broker_prompts_and_cancels(self):
+        import subprocess
+        from superagent.ssh_prompts import AskpassBroker, _prompt_flags
+        self.assertEqual(_prompt_flags("Verification code:"), (True, False))
+        self.assertEqual(_prompt_flags("Password:"), (True, True))
+        remembered = []
+        broker = AskpassBroker(
+            on_remember=lambda host_id, password: remembered.append(
+                (host_id, password)))
+        hosts_mod.set_askpass_broker(broker.host, broker.port, broker.token)
+        try:
+            host = {"id": "remote-x", "kind": "ssh",
+                    "ssh_target": "u@example.com"}
+            base = hosts_mod.ssh_base_command(host)
+            self.assertIn("BatchMode=no", base)
+            env, pass_file = hosts_mod._prepare_ssh_env(host)
+            self.assertIsNone(pass_file)
+            proc = subprocess.Popen(
+                [sys.executable, "-m", "superagent", "--ssh-askpass",
+                 "Password:"],
+                env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                text=True)
+            deadline = time.time() + 8
+            prompt = None
+            while time.time() < deadline and prompt is None:
+                pending = broker.pending()
+                if pending:
+                    prompt = pending[0]
+                else:
+                    time.sleep(0.05)
+            self.assertIsNotNone(prompt)
+            self.assertEqual(prompt["host_id"], "remote-x")
+            self.assertTrue(prompt["rememberable"])
+            broker.respond(prompt["id"], "dynamic-secret", remember=True)
+            out, err = proc.communicate(timeout=10)
+            self.assertEqual(proc.returncode, 0, err)
+            self.assertEqual(out, "dynamic-secret\n")
+            self.assertEqual(remembered, [("remote-x", "dynamic-secret")])
+            # Cancelling the prompt makes ssh fail cleanly.
+            env2, _ = hosts_mod._prepare_ssh_env(host)
+            proc2 = subprocess.Popen(
+                [sys.executable, "-m", "superagent", "--ssh-askpass",
+                 "Password:"],
+                env=env2, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                text=True)
+            deadline = time.time() + 8
+            prompt2 = None
+            while time.time() < deadline and prompt2 is None:
+                pending = broker.pending()
+                if pending:
+                    prompt2 = pending[0]
+                else:
+                    time.sleep(0.05)
+            self.assertIsNotNone(prompt2)
+            broker.respond(prompt2["id"], None)
+            proc2.communicate(timeout=10)
+            self.assertNotEqual(proc2.returncode, 0)
+        finally:
+            hosts_mod.clear_askpass_broker()
+            broker.close()
+
     def test_app_icon_assets_exist(self):
         for name in ("icon.png", "icon.ico", "icon.icns"):
             path = shell_mod._icon_file(name)

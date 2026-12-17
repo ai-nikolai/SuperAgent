@@ -81,15 +81,66 @@ def _wait_for_pid(pid):
         time.sleep(0.5)
 
 
-def _run_ssh_askpass():
-    path = os.environ.get("SUPERAGENT_SSH_ASKPASS_FILE", "")
+def _ask_broker_for_ssh_prompt(prompt):
+    import json
+    import socket
+    host = os.environ.get("SUPERAGENT_SSH_ASKPASS_BROKER_HOST", "")
+    port = os.environ.get("SUPERAGENT_SSH_ASKPASS_BROKER_PORT", "")
+    token = os.environ.get("SUPERAGENT_SSH_ASKPASS_BROKER_TOKEN", "")
+    host_id = os.environ.get("SUPERAGENT_SSH_ASKPASS_HOST_ID", "")
+    if not host or not port or not token:
+        return None
     try:
-        with open(path, "r", encoding="utf-8") as handle:
-            password = handle.read()
-    except OSError:
+        with socket.create_connection((host, int(port)), timeout=15) as sock:
+            payload = json.dumps({
+                "token": token,
+                "host_id": host_id,
+                "prompt": prompt,
+            }) + "\n"
+            sock.sendall(payload.encode("utf-8"))
+            sock.settimeout(310)
+            data = b""
+            while b"\n" not in data:
+                chunk = sock.recv(4096)
+                if not chunk:
+                    break
+                data += chunk
+            if not data:
+                return None
+            message = json.loads(data.split(b"\n", 1)[0].decode("utf-8"))
+            if message.get("cancelled"):
+                return None
+            return str(message.get("value") or "")
+    except Exception:
+        return None
+
+
+def _run_ssh_askpass(prompt_args=()):
+    prompt = " ".join(str(item) for item in (prompt_args or ())
+                      if str(item).strip()) or "Password:"
+    lowered = prompt.lower()
+    challenge = any(word in lowered for word in (
+        "verification", "one-time", "one time", "otp", "passcode", "code",
+        "token", "duo", "challenge", "2fa", "mfa"))
+    saved = ""
+    path = os.environ.get("SUPERAGENT_SSH_ASKPASS_FILE", "")
+    if path:
+        try:
+            with open(path, "r", encoding="utf-8") as handle:
+                saved = handle.read()
+        except OSError:
+            saved = ""
+    answer = None
+    if saved and not challenge:
+        answer = saved
+    else:
+        answer = _ask_broker_for_ssh_prompt(prompt)
+        if answer is None and saved and not challenge:
+            answer = saved
+    if answer is None:
         return 1
-    sys.stdout.write(password)
-    if not password.endswith("\n"):
+    sys.stdout.write(answer)
+    if not answer.endswith("\n"):
         sys.stdout.write("\n")
     sys.stdout.flush()
     return 0
@@ -98,7 +149,7 @@ def _run_ssh_askpass():
 def main(argv=None):
     raw_argv = list(sys.argv[1:] if argv is None else argv)
     if raw_argv and raw_argv[0] == "--ssh-askpass":
-        return _run_ssh_askpass()
+        return _run_ssh_askpass(raw_argv[1:])
     if raw_argv and raw_argv[0] == "--mini-code-worker":
         return _run_mini_code_worker(raw_argv[1:])
     args = parse_args(raw_argv)

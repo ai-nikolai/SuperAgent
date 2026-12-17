@@ -18,6 +18,8 @@ from urllib.parse import parse_qs, urlsplit
 
 from .manager import ChatError, Manager, NotFoundError
 from .hosts import HostError
+from . import hosts as hosts_mod
+from .ssh_prompts import AskpassBroker
 from .updater import Updater, UpdaterError
 
 WEB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
@@ -40,7 +42,23 @@ class SuperAgentServer(ThreadingHTTPServer):
         self.token = token or secrets.token_urlsafe(24)
         self.web_dir = web_dir or WEB_DIR
         self.updater = updater or Updater()
+        self.ssh_broker = AskpassBroker(on_remember=self._remember_ssh_password)
+        hosts_mod.set_askpass_broker(
+            self.ssh_broker.host, self.ssh_broker.port, self.ssh_broker.token)
         super().__init__((host, int(port)), Handler)
+
+    def _remember_ssh_password(self, host_id, password):
+        try:
+            self.manager.set_host_password(host_id, password)
+        except Exception:
+            pass
+
+    def server_close(self):
+        try:
+            hosts_mod.clear_askpass_broker()
+            self.ssh_broker.close()
+        finally:
+            super().server_close()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -204,6 +222,11 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/providers":
             self._send_json(200, self.manager.providers_state())
             return
+        if path == "/api/ssh/pending":
+            self._send_json(200, {
+                "prompts": self.server.ssh_broker.pending(),
+            })
+            return
         if path == "/api/update":
             refresh = (query.get("refresh") or [""])[0] in ("1", "true", "yes")
             self._send_json(200, self.server.updater.check(refresh=refresh))
@@ -236,6 +259,18 @@ class Handler(BaseHTTPRequestHandler):
             if payload.get("last_host"):
                 self.manager.set_last_host(str(payload["last_host"]))
             self._send_json(200, self.manager.state())
+            return
+        if path == "/api/ssh/respond":
+            payload = self._read_json()
+            prompt_id = str(payload.get("id") or "")
+            if not prompt_id:
+                raise RequestError(400, "prompt id is required")
+            ok = self.server.ssh_broker.respond(
+                prompt_id, payload.get("value"),
+                remember=bool(payload.get("remember")))
+            if not ok:
+                raise RequestError(404, "ssh prompt not found")
+            self._send_json(200, {"ok": True})
             return
         if path == "/api/hosts":
             payload = self._read_json()

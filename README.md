@@ -271,8 +271,11 @@ Click **Install mini-code** to package your local mini-code checkout into a
 single-file zipapp and upload it with `ssh ... 'cat > …'`; mini-code has no
 runtime dependencies, so this is all the remote host needs besides Python 3.
 **Test connection** verifies SSH, the working directory and that mini-code
-starts. If the server rejects authentication, the error notes whether a
-password is saved for the host; add it in the Hosts panel (or use an SSH key).
+starts. When ssh asks for a password, key passphrase, or an interactive
+challenge (OTP/2FA/keyboard-interactive), a dynamic **SSH authentication**
+prompt appears in SuperAgent; you can optionally remember the password for
+that host. If the server rejects authentication, the error also notes whether
+a password is saved for the host.
 
 SSH sessions in the sidebar have an **export** button (`⇩`) that copies the
 remote session (transcript, history and model settings) into the **Local**
