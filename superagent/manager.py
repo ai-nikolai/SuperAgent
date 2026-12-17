@@ -960,10 +960,67 @@ class Manager:
         host = self.get_host(host_id)
         return hosts_mod.install_remote_zipapp(host, self.config)
 
+    def _remember_session_provider(self, host_id, session_id, provider_id):
+        if not host_id or not session_id:
+            return
+        with self._lock:
+            mapping = self.config.setdefault("session_providers", {})
+            key = f"{host_id}:{session_id}"
+            if provider_id:
+                if mapping.get(key) == provider_id:
+                    return
+                mapping[key] = str(provider_id)
+            else:
+                if key not in mapping:
+                    return
+                mapping.pop(key, None)
+            if len(mapping) > 1000:
+                for stale in list(mapping.keys())[:-1000]:
+                    mapping.pop(stale, None)
+            config_mod.save_config(self.config)
+
+    @staticmethod
+    def _provider_for_session(session, providers):
+        server_url = str(session.get("server_url") or "").rstrip("/")
+        model = str(session.get("model") or "")
+        if not server_url and not model:
+            return None
+        for provider in providers:
+            url = str(provider.get("base_url") or "").rstrip("/")
+            provider_model = str(provider.get("model") or "")
+            if url and url != server_url:
+                continue
+            if provider_model and model and provider_model != model:
+                continue
+            if url == server_url and (not provider_model or provider_model == model):
+                return provider.get("id")
+            if model and provider_model == model and not url and not server_url:
+                return provider.get("id")
+        return None
+
     def list_sessions(self, host_id, workdir=None):
         host = self.get_host(host_id)
         sessions = hosts_mod.list_host_sessions(host, self.config,
                                                 workdir=workdir)
+        with self._lock:
+            mapping = dict(self.config.get("session_providers") or {})
+            active = {
+                chat.mini_session_id: chat.provider_id
+                for chat in self.chats.values()
+                if chat.host_id == host_id and chat.mini_session_id
+            }
+            providers = list(self.config.get("providers", []))
+        for session in sessions:
+            if not isinstance(session, dict):
+                continue
+            session_id = str(session.get("id") or "")
+            if session_id in active:
+                provider_id = active[session_id]
+            else:
+                provider_id = mapping.get(f"{host_id}:{session_id}")
+                if not provider_id:
+                    provider_id = self._provider_for_session(session, providers)
+            session["provider_id"] = provider_id or None
         if workdir:
             with self._lock:
                 config_mod.remember_workdir(self.config, workdir)
@@ -1106,11 +1163,15 @@ class Manager:
         result = chat.set_settings(changes)
         with chat.lock:
             chat.provider_id = provider["id"]
+            host_id = chat.host_id
+            mini_session_id = chat.mini_session_id
             chat._broadcast_locked({
                 "type": "provider",
                 "provider_id": provider["id"],
                 "provider_name": provider.get("name") or provider["id"],
             })
+        self._remember_session_provider(host_id, mini_session_id,
+                                        provider["id"])
         return result
 
     # -- chat lifecycle ----------------------------------------------------
@@ -1190,6 +1251,9 @@ class Manager:
                 # itself is gone, report the error.
                 pass
             raise
+        if provider_id:
+            self._remember_session_provider(host_id, chat.mini_session_id,
+                                            provider_id)
         return chat.snapshot()
 
     def get_chat(self, chat_id):

@@ -492,6 +492,11 @@ class ChatFlowTest(SuperAgentBase):
                 time.sleep(0.1)
             self.assertEqual(chat.state.get("model"), "model-two")
             self.assertEqual(chat.provider_id, second["provider"]["id"])
+            listed = manager.list_sessions("local", workdir=self.tmp)
+            session_row = next(
+                row for row in listed if row["id"] == chat.mini_session_id)
+            self.assertEqual(session_row["provider_id"],
+                             second["provider"]["id"])
             # Deleting the default provider clears the default.
             state = manager.delete_provider(second["provider"]["id"])
             self.assertIsNone(state["default_provider"])

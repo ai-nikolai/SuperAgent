@@ -55,10 +55,16 @@ fast web UI served from your own machine and shown in a native window.
   explanations.
 - **Global model providers** — save any number of reusable OpenAI-compatible
   endpoints (name, base URL, model, API key) with a default for new sessions;
-  pick one when starting a chat; in an active session the composer has a
-  provider selector and refresh button to switch providers live or reload
-  provider settings. Keys stay local in the 0600 config file and are never
-  returned to the browser.
+  pick one when starting a chat; in an active session the sidebar provider
+  row and composer selector switch providers live and refresh provider
+  definitions. Keys stay local in the 0600 config file and are never returned
+  to the browser.
+- **Provider-grouped sessions** — the sidebar groups saved sessions by
+  provider in collapsible sections (with a session-settings gear next to the
+  current provider picker); the top-bar settings icon is gone and hosts,
+  providers, session settings and appearance each live in one clear place.
+- **Theme picker** — Appearance opens a list of themes (System, Light, Solar
+  Night) instead of cycling through them.
 - **In-app updates** — the prominent **Update** button in the top bar checks
   PyPI, highlights and shows the new version when available, installs it with
   `pip`, and relaunches the server on the same port/token; the open window
@@ -212,13 +218,15 @@ on every push, pull request and manual dispatch:
    turns off Ask permission for that session immediately, so later calls are
    not prompted (destructive DENY-tier commands are still refused).
 4. Use the **Context** drawer for the plan/goal, todo list, background tasks,
-   token usage and context-window occupancy. Open **Session settings** (gear
-   in the top bar or the sidebar) for mini-code's actual per-session settings:
-   generation limits, plan strategy + strict verification + nudge options,
-   compaction strategy, shell/subagent/skill/permission flags, runtime
-   recovery strategy, todo tracking, scratchpad and display. Use **Providers**
-   in the sidebar to manage global model endpoints (add as many as you need)
-   and choose the default for new sessions.
+   token usage and context-window occupancy. Open **Session settings** (the
+   gear next to the provider picker in the sidebar) for mini-code's actual
+   per-session settings: generation limits, plan strategy + strict
+   verification + nudge options, compaction strategy,
+   shell/subagent/skill/permission flags, runtime recovery strategy, todo
+   tracking, scratchpad and display. Sessions in the sidebar are grouped by
+   provider under collapsible headers. Use **Model providers** at the bottom
+   of the sidebar to manage global endpoints (add as many as you need) and
+   choose the default for new sessions.
 5. Slash commands like `/help`, `/plan`, `/context`, `/todo`, `/background`,
    `/history`, `/reset`, `/image` work in the composer just as in the CLI.
 

@@ -55,6 +55,7 @@ def default_config():
         "recent_workdirs": [],
         "providers": [],
         "default_provider": None,
+        "session_providers": {},
         "ui": {},
     }
 
@@ -165,6 +166,15 @@ def load_config():
     if not any(p["id"] == default_provider for p in providers):
         default_provider = None
     result["default_provider"] = default_provider
+    raw_session_providers = config.get("session_providers")
+    session_providers = {}
+    if isinstance(raw_session_providers, dict):
+        for key, value in raw_session_providers.items():
+            key = str(key or "").strip()
+            value = str(value or "").strip()
+            if key and value:
+                session_providers[key] = value
+    result["session_providers"] = session_providers
     return result
 
 

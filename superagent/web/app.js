@@ -235,6 +235,13 @@ const SLASH_COMMANDS = [
   ["/quit", "save and end the session"],
 ];
 
+function savedCollapsedProviders() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem("sa.collapsedProviders") || "[]");
+    return new Set(Array.isArray(parsed) ? parsed.map(String) : []);
+  } catch { return new Set(); }
+}
+
 const store = {
   state: { hosts: [], last_host: "local", recent_workdirs: [], providers: [], default_provider: null, chats: [] },
   activeHostId: null,
@@ -251,6 +258,7 @@ const store = {
   theme: localStorage.getItem("sa.theme") || "auto",
   stickBottom: true,
   openTools: new Set(),
+  collapsedProviders: savedCollapsedProviders(),
   pendingDraft: null,
   pendingCommand: null,
   showHome: true,
@@ -265,10 +273,11 @@ function cacheEls() {
   for (const id of [
     "app", "sidebar", "sidebar-close", "sidebar-open", "sidebar-scrim",
     "new-chat-btn", "host-select", "hosts-btn", "refresh-sessions",
+    "sidebar-provider-select", "sidebar-provider-refresh",
     "sessions-list", "settings-btn", "providers-btn", "app-version",
     "brand-home", "home-view", "chat-pane",
     "chat-title", "chat-meta", "context-meter", "context-fill",
-    "context-percent", "drawer-toggle", "topbar-settings-btn",
+    "context-percent", "drawer-toggle",
     "update-btn", "update-btn-text", "theme-toggle", "transport-banner",
     "transcript", "composer", "composer-input", "composer-status",
     "composer-provider-select", "composer-provider-refresh",
@@ -301,17 +310,54 @@ function toast(message, type = "") {
 // theme
 // ---------------------------------------------------------------------------
 
+const THEMES = [
+  { id: "auto", name: "System", icon: "◐", desc: "Follow the operating system appearance." },
+  { id: "light", name: "Light", icon: "☀", desc: "Warm paper surfaces with deep teal accents." },
+  { id: "dark", name: "Solar Night", icon: "☾", desc: "Dark red solar theme with ember accents." },
+];
+
+function themeOption(id) {
+  return THEMES.find((theme) => theme.id === id) || THEMES[0];
+}
+
 function applyTheme() {
   if (store.theme === "auto") document.documentElement.removeAttribute("data-theme");
   else document.documentElement.setAttribute("data-theme", store.theme);
   const btn = els["theme-toggle"];
-  if (btn) btn.textContent = store.theme === "dark" ? "☾" : (store.theme === "light" ? "☀" : "◐");
+  const option = themeOption(store.theme);
+  if (btn) {
+    btn.textContent = option.icon;
+    btn.title = `Appearance: ${option.name}`;
+  }
 }
 
-function cycleTheme() {
-  store.theme = store.theme === "auto" ? "light" : (store.theme === "light" ? "dark" : "auto");
-  localStorage.setItem("sa.theme", store.theme);
+function setTheme(id) {
+  if (!THEMES.some((theme) => theme.id === id)) return;
+  store.theme = id;
+  localStorage.setItem("sa.theme", id);
   applyTheme();
+}
+
+function openAppearanceModal() {
+  const render = () => {
+    openModal(`${modalHead("Appearance", "Choose a theme. Changes apply immediately.")}
+      <div class="appearance-list">
+        ${THEMES.map((theme) => `<button type="button" class="appearance-option ${store.theme === theme.id ? "active" : ""}" data-theme-choice="${theme.id}">
+          <span class="appearance-icon" aria-hidden="true">${theme.icon}</span>
+          <span class="appearance-text"><span class="appearance-name">${escapeHtml(theme.name)}</span><span class="appearance-desc">${escapeHtml(theme.desc)}</span></span>
+          <span class="appearance-check" aria-hidden="true">${store.theme === theme.id ? "✓" : ""}</span>
+        </button>`).join("")}
+      </div>
+      <div class="modal-actions"><span class="spacer"></span><button class="ghost-btn" data-modal-close>Done</button></div>`);
+    for (const button of $$("[data-theme-choice]", els["modal"])) {
+      button.addEventListener("click", () => {
+        setTheme(button.dataset.themeChoice);
+        if (store.showHome) renderHome();
+        render();
+      });
+    }
+  };
+  render();
 }
 
 // ---------------------------------------------------------------------------
@@ -334,6 +380,56 @@ function renderHostSelect() {
   if (current && hosts().some((h) => h.id === current)) select.value = current;
 }
 
+function renderSidebarProvider() {
+  const select = els["sidebar-provider-select"];
+  if (!select) return;
+  const chat = store.chat;
+  const list = providers();
+  const current = chat
+    ? (chat.provider_id || "")
+    : (store.state.default_provider || (list[0] ? list[0].id : ""));
+  const disabled = !list.length || !chat || !chat.connected;
+  const sig = JSON.stringify([
+    chat ? chat.id : null, chat ? chat.provider_id : null,
+    chat ? chat.connected : null, list.map((p) => p.id),
+    store.state.default_provider,
+  ]);
+  if (select.dataset.sig === sig) {
+    select.disabled = disabled;
+    return;
+  }
+  select.dataset.sig = sig;
+  if (!list.length) {
+    select.innerHTML = `<option value="">No providers</option>`;
+    select.value = "";
+    select.disabled = true;
+    return;
+  }
+  let options = "";
+  if (chat && (!current || !list.some((p) => p.id === current))) {
+    options += `<option value="">Session settings (manual)</option>`;
+  }
+  options += list.map((p) => `<option value="${escapeHtml(p.id)}" ${p.id === current ? "selected" : ""}>${escapeHtml(p.name)}${p.id === store.state.default_provider ? " (default)" : ""}</option>`).join("");
+  select.innerHTML = options;
+  select.value = current && list.some((p) => p.id === current) ? current : "";
+  select.disabled = disabled;
+  select.title = chat
+    ? "Current session provider"
+    : "Default provider for new sessions (open a session to switch)";
+}
+
+function sessionProviderKey(session) {
+  const providerId = session && session.provider_id;
+  return providerId && providerById(providerId) ? providerId : "__manual__";
+}
+
+function toggleProviderGroup(key) {
+  if (store.collapsedProviders.has(key)) store.collapsedProviders.delete(key);
+  else store.collapsedProviders.add(key);
+  localStorage.setItem("sa.collapsedProviders", JSON.stringify([...store.collapsedProviders]));
+  renderSessions();
+}
+
 function renderSessions() {
   const list = els["sessions-list"];
   if (store.sessionsLoading && !store.sessions.length) {
@@ -350,15 +446,34 @@ function renderSessions() {
   }
   const activeId = store.chat && store.chat.host_id === store.activeHostId
     ? store.chat.mini_session_id : null;
-  list.innerHTML = store.sessions.map((session) => {
-    const active = activeId && session.id === activeId;
-    const title = session.title || "(new session)";
-    const turns = Number(session.turns || 0);
-    const meta = [formatRelative(session.updated_at), turns ? `${turns} turn${turns === 1 ? "" : "s"}` : ""].filter(Boolean).join(" · ");
-    return `<button class="session-item ${active ? "active" : ""}" data-session-id="${escapeHtml(session.id)}" title="${escapeHtml(title)}">
-      <div class="session-title">${escapeHtml(title)}</div>
-      <div class="session-sub"><span class="session-dot ${active ? "live" : ""}"></span><span>${escapeHtml(meta)}</span></div>
-    </button>`;
+  const groups = new Map();
+  for (const session of store.sessions) {
+    const key = sessionProviderKey(session);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(session);
+  }
+  list.innerHTML = Array.from(groups.entries()).map(([key, sessions]) => {
+    const provider = key === "__manual__" ? null : providerById(key);
+    const name = provider ? provider.name : "Session settings";
+    const collapsed = store.collapsedProviders.has(key);
+    const items = sessions.map((session) => {
+      const active = activeId && session.id === activeId;
+      const title = session.title || "(new session)";
+      const turns = Number(session.turns || 0);
+      const meta = [formatRelative(session.updated_at), turns ? `${turns} turn${turns === 1 ? "" : "s"}` : ""].filter(Boolean).join(" · ");
+      return `<button class="session-item ${active ? "active" : ""}" data-session-id="${escapeHtml(session.id)}" title="${escapeHtml(title)}">
+        <div class="session-title">${escapeHtml(title)}</div>
+        <div class="session-sub"><span class="session-dot ${active ? "live" : ""}"></span><span>${escapeHtml(meta)}</span></div>
+      </button>`;
+    }).join("");
+    return `<div class="session-group ${collapsed ? "collapsed" : ""}">
+      <button type="button" class="session-group-head" data-toggle-provider="${escapeHtml(key)}" aria-expanded="${!collapsed}">
+        <span class="session-group-chevron" aria-hidden="true">${collapsed ? "▸" : "▾"}</span>
+        <span class="session-group-name">${escapeHtml(name)}</span>
+        <span class="session-group-count">${sessions.length}</span>
+      </button>
+      ${collapsed ? "" : `<div class="session-group-items">${items}</div>`}
+    </div>`;
   }).join("");
 }
 
@@ -414,7 +529,6 @@ function renderHeader() {
     els["context-meter"].classList.add("hidden");
     els["drawer-toggle"].disabled = true;
     els["settings-btn"].disabled = !chat;
-    if (els["topbar-settings-btn"]) els["topbar-settings-btn"].disabled = true;
     return;
   }
   els["chat-title"].textContent = chat.title || "New session";
@@ -429,7 +543,6 @@ function renderHeader() {
   els["chat-meta"].innerHTML = bits.join('<span class="sep">·</span>');
   els["drawer-toggle"].disabled = false;
   els["settings-btn"].disabled = false;
-  if (els["topbar-settings-btn"]) els["topbar-settings-btn"].disabled = false;
 
   const ctx = state.context || {};
   if (typeof ctx.fraction === "number" && ctx.window) {
@@ -580,10 +693,60 @@ async function refreshProviderState() {
   const res = await api.providers();
   store.state.providers = res.providers || [];
   store.state.default_provider = res.default_provider || null;
-  const select = els["composer-provider-select"];
-  if (select) select.dataset.sig = "";
+  for (const id of ["composer-provider-select", "sidebar-provider-select"]) {
+    const select = els[id];
+    if (select) select.dataset.sig = "";
+  }
   renderComposerProvider();
+  renderSidebarProvider();
+  if (store.showHome) renderHome();
+  if (store.activeHostId) refreshSessionsSafe();
   return res;
+}
+
+async function applyProviderToChat(providerId) {
+  const chat = store.chat;
+  if (!chat || !providerId) {
+    renderComposerProvider();
+    renderSidebarProvider();
+    return;
+  }
+  const provider = providerById(providerId);
+  for (const id of ["composer-provider-select", "sidebar-provider-select"]) {
+    const select = els[id];
+    if (select) select.disabled = true;
+  }
+  try {
+    await api.applyProvider(chat.id, providerId);
+    chat.provider_id = providerId;
+    toast(`Using provider ${provider ? provider.name : providerId}`, "ok");
+    renderHeader();
+    renderDrawer();
+    refreshSessionsSafe();
+  } catch (err) {
+    toast(err.message, "error");
+  }
+  for (const id of ["composer-provider-select", "sidebar-provider-select"]) {
+    const select = els[id];
+    if (select) select.dataset.sig = "";
+  }
+  renderComposerProvider();
+  renderSidebarProvider();
+  renderComposer();
+}
+
+async function refreshProvidersWithButton(button) {
+  button.disabled = true;
+  button.classList.add("spinning");
+  try {
+    await refreshProviderState();
+    toast("Providers refreshed", "ok");
+  } catch (err) {
+    toast(err.message, "error");
+  } finally {
+    button.disabled = false;
+    button.classList.remove("spinning");
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -1667,7 +1830,9 @@ function renderProvidersModal() {
       ms.deleteArmed = false;
       ms.draft = providerDraftFrom(res.provider);
       renderComposerProvider();
+      renderSidebarProvider();
       if (store.showHome) renderHome();
+      if (store.activeHostId) refreshSessionsSafe();
       return res.provider.id;
     } catch (err) {
       showError(err.message);
@@ -1758,6 +1923,8 @@ function renderProvidersModal() {
         store.state.providers = res.providers || [];
         store.state.default_provider = res.default_provider || null;
         renderComposerProvider();
+        renderSidebarProvider();
+        if (store.activeHostId) refreshSessionsSafe();
         ms.selectedId = store.state.default_provider || (store.state.providers[0] ? store.state.providers[0].id : null);
         const next = providers().find((p) => p.id === ms.selectedId) || null;
         ms.editingNew = !next;
@@ -2216,7 +2383,7 @@ function renderHome() {
   const state = chat ? (chat.state || {}) : {};
   const host = chat ? hostById(chat.host_id) : null;
   const provider = chat && chat.provider_id ? providerById(chat.provider_id) : null;
-  const themeLabel = store.theme === "auto" ? "System" : (store.theme === "light" ? "Light" : "Dark");
+  const themeLabel = themeOption(store.theme).name;
   const defaultProvider = store.state.default_provider ? providerById(store.state.default_provider) : null;
   const providerDesc = providers().length
     ? `${providers().length} configured${defaultProvider ? " · default: " + defaultProvider.name : ""}`
@@ -2272,7 +2439,7 @@ function renderHome() {
           <span class="menu-chevron">›</span>
         </button>
         <button class="home-menu-btn" data-home-action="theme">
-          <span class="menu-icon">◐</span>
+          <span class="menu-icon">${themeOption(store.theme).icon}</span>
           <span class="menu-text"><span class="menu-title">Appearance</span><span class="menu-desc">Theme: ${escapeHtml(themeLabel)}</span></span>
           <span class="menu-chevron">›</span>
         </button>
@@ -2384,7 +2551,7 @@ function connectEvents(chatId) {
       store.sseDown = false;
       localStorage.setItem("sa.chat", chat.id);
       renderHeader(); renderTransportBanner(); renderPending(); renderComposer();
-      renderComposerProvider(); renderDrawer();
+      renderComposerProvider(); renderSidebarProvider(); renderDrawer();
       renderTranscript({ forceScroll: wasStick });
       return;
     }
@@ -2428,7 +2595,7 @@ function handleProtocolEvent(event) {
     chat.transport = event.transport || { status: "connected", message: "", detail: "" };
     store.sseDown = false;
     renderHeader(); renderTransportBanner(); renderPending(); renderComposer();
-    renderComposerProvider();
+    renderComposerProvider(); renderSidebarProvider();
     renderTranscript({ forceScroll: true });
     renderDrawer();
     refreshSessionsSafe();
@@ -2438,7 +2605,9 @@ function handleProtocolEvent(event) {
     chat.provider_id = event.provider_id || null;
     renderHeader();
     renderComposerProvider();
+    renderSidebarProvider();
     renderDrawer();
+    refreshSessionsSafe();
     return;
   }
   if (type === "transport") {
@@ -2759,6 +2928,7 @@ function renderAll({ scroll = false } = {}) {
   renderPending();
   renderComposer();
   renderComposerProvider();
+  renderSidebarProvider();
   renderWorkspaceView();
   renderDrawer();
 }
@@ -2778,7 +2948,7 @@ function bindEvents() {
     else if (action === "providers") openProvidersModal();
     else if (action === "hosts") openHostsModal();
     else if (action === "update") openUpdateModal();
-    else if (action === "theme") { cycleTheme(); renderHome(); }
+    else if (action === "theme") openAppearanceModal();
   });
   els["new-chat-btn"].addEventListener("click", () => openNewChatModal());
   els["host-select"].addEventListener("change", (e) => selectHost(e.target.value));
@@ -2786,9 +2956,15 @@ function bindEvents() {
   els["refresh-sessions"].addEventListener("click", () => loadSessions());
   els["settings-btn"].addEventListener("click", () => openSettingsModal());
   els["providers-btn"].addEventListener("click", () => openProvidersModal());
-  els["topbar-settings-btn"].addEventListener("click", () => openSettingsModal());
+  els["sidebar-provider-select"].addEventListener("change", (e) => {
+    if (e.target.value) applyProviderToChat(e.target.value);
+    else renderSidebarProvider();
+  });
+  els["sidebar-provider-refresh"].addEventListener("click", () => {
+    refreshProvidersWithButton(els["sidebar-provider-refresh"]);
+  });
   els["update-btn"].addEventListener("click", () => openUpdateModal());
-  els["theme-toggle"].addEventListener("click", cycleTheme);
+  els["theme-toggle"].addEventListener("click", () => openAppearanceModal());
   els["drawer-toggle"].addEventListener("click", () => {
     if (!store.chat) return;
     store.drawerOpen = !store.drawerOpen;
@@ -2821,6 +2997,11 @@ function bindEvents() {
     els["sidebar-scrim"].classList.add("hidden");
   });
   els["sessions-list"].addEventListener("click", (e) => {
+    const toggle = e.target.closest("[data-toggle-provider]");
+    if (toggle) {
+      toggleProviderGroup(toggle.dataset.toggleProvider);
+      return;
+    }
     const item = e.target.closest("[data-session-id]");
     if (!item) return;
     const session = store.sessions.find((s) => s.id === item.dataset.sessionId);
@@ -2873,39 +3054,12 @@ function bindEvents() {
       submitComposer();
     }
   });
-  els["composer-provider-select"].addEventListener("change", async () => {
-    const select = els["composer-provider-select"];
-    const chat = store.chat;
-    if (!chat || !select.value) { renderComposerProvider(); return; }
-    const providerId = select.value;
-    const provider = providerById(providerId);
-    select.disabled = true;
-    try {
-      await api.applyProvider(chat.id, providerId);
-      chat.provider_id = providerId;
-      toast(`Using provider ${provider ? provider.name : providerId}`, "ok");
-      renderHeader();
-      renderDrawer();
-    } catch (err) {
-      toast(err.message, "error");
-    }
-    select.dataset.sig = "";
-    renderComposerProvider();
-    renderComposer();
+  els["composer-provider-select"].addEventListener("change", (e) => {
+    if (e.target.value) applyProviderToChat(e.target.value);
+    else renderComposerProvider();
   });
-  els["composer-provider-refresh"].addEventListener("click", async () => {
-    const btn = els["composer-provider-refresh"];
-    btn.disabled = true;
-    btn.classList.add("spinning");
-    try {
-      await refreshProviderState();
-      toast("Providers refreshed", "ok");
-    } catch (err) {
-      toast(err.message, "error");
-    } finally {
-      btn.disabled = false;
-      btn.classList.remove("spinning");
-    }
+  els["composer-provider-refresh"].addEventListener("click", () => {
+    refreshProvidersWithButton(els["composer-provider-refresh"]);
   });
   els["send-btn"].addEventListener("click", submitComposer);
   els["stop-btn"].addEventListener("click", async () => {
