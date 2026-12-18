@@ -154,8 +154,8 @@ def _info_plist(version):
 
 
 def package_macos(binary, out_dir, version, make_dmg=True,
-                  sign_identity=None, notarize=True):
-    arch = _cpu_arch()
+                  sign_identity=None, notarize=True, arch=None):
+    arch = arch or _cpu_arch()
     outputs = []
     staging = Path(tempfile.mkdtemp(prefix="superagent-macos-"))
     try:
@@ -392,6 +392,8 @@ def main(argv=None):
                              "(default: env or auto-detect)")
     parser.add_argument("--no-notarize", action="store_true",
                         help="skip macOS notarization even if credentials exist")
+    parser.add_argument("--arch", choices=("arm64", "x86_64"), default=None,
+                        help="override output architecture name (macOS)")
     args = parser.parse_args(argv)
 
     version = args.version or _version()
@@ -422,7 +424,7 @@ def main(argv=None):
         outputs = package_macos(
             binary, out_dir, version, make_dmg=not args.no_dmg,
             sign_identity=args.sign_identity,
-            notarize=not args.no_notarize)
+            notarize=not args.no_notarize, arch=args.arch)
     elif platform_name == "linux":
         outputs = package_linux(binary, out_dir, version)
     else:
