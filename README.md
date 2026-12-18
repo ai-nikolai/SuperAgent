@@ -69,7 +69,8 @@ fast web UI served from your own machine and shown in a native window.
   the active session closes it cleanly. The **Archived** button in the
   sessions header shows a searchable list of archived sessions with
   **Unarchive** and **Open** actions. The sidebar footer has three compact
-  buttons for **Hosts**, **Providers** and **Session settings**.
+  buttons for **Hosts**, **Providers** and **Updates**, while **Session
+  settings** sits next to **Context** in the top bar.
 - **Theme picker** — Appearance opens a list of themes (System, Light, Solar
   Night) instead of cycling through them.
 - **In-app updates** — the prominent **Update** button in the top bar checks
@@ -268,9 +269,9 @@ on every push, pull request and manual dispatch:
    token usage, context-window occupancy and a context breakdown by category
    (system prompt, skill.md files, user prompts, assistant messages, tool-call
    arguments, reasoning, overhead and tool outputs split per tool). Use the
-   three sidebar footer
-   buttons — **Hosts**, **Providers** and **Session settings** — to manage SSH
-   hosts, global model endpoints and mini-code's per-session settings
+   sidebar footer **Hosts**, **Providers** and **Updates** buttons, or the
+   top-bar **Session settings** button, to manage SSH hosts, global model
+   endpoints and mini-code's per-session settings
    (generation limits, plan strategy + strict verification + nudge options,
    compaction strategy, shell/subagent/skill/permission flags, runtime
    recovery strategy, todo tracking, scratchpad and display). Sessions in the

@@ -30,7 +30,10 @@
       <div class="foot-actions">
         <button class="ghost-btn" id="hosts-btn" title="Hosts &amp; SSH settings">Hosts</button>
         <button class="ghost-btn" id="providers-btn" title="Global model providers">Providers</button>
-        <button class="ghost-btn" id="settings-btn" title="Session settings" disabled>Session settings</button>
+        <button class="update-btn" id="update-btn" title="Check for updates" aria-label="Check for updates">
+          <span class="update-glyph" aria-hidden="true">⟳</span>
+          <span class="update-text" id="update-btn-text">Update</span>
+        </button>
       </div>
       <span class="version" id="app-version"></span>
     </div>
@@ -50,10 +53,7 @@
           <span id="context-percent">–</span>
         </div>
         <button class="ghost-btn" id="drawer-toggle" title="Session context" disabled>Context</button>
-        <button class="update-btn" id="update-btn" title="Check for updates" aria-label="Check for updates">
-          <span class="update-glyph" aria-hidden="true">⟳</span>
-          <span class="update-text" id="update-btn-text">Update</span>
-        </button>
+        <button class="ghost-btn" id="settings-btn" title="Session settings" disabled>Session settings</button>
         <button class="icon-btn" id="theme-toggle" title="Appearance" aria-label="Appearance">◐</button>
       </div>
     </header>

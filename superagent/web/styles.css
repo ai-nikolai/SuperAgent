@@ -279,8 +279,12 @@ button { cursor: pointer; }
   border-top: 1px solid var(--border); padding: 9px 12px 10px;
   display: flex; flex-direction: column; align-items: stretch; gap: 7px;
 }
-.foot-actions { display: grid; grid-template-columns: auto auto 1fr; gap: 6px; }
-.foot-actions .ghost-btn { padding: 5px 6px; font-size: 11.5px; white-space: nowrap; }
+.foot-actions { display: grid; grid-template-columns: auto auto 1fr; gap: 6px; align-items: center; }
+.foot-actions .ghost-btn, .foot-actions .update-btn {
+  padding: 5px 6px; font-size: 11.5px; white-space: nowrap;
+  box-shadow: none; justify-content: center;
+}
+.foot-actions .update-btn .update-glyph { font-size: 12px; }
 .version { font-size: 10.5px; color: var(--faint); font-family: var(--font-mono); text-align: center; }
 
 /* ---------- buttons ---------- */
