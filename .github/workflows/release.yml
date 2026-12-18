@@ -110,6 +110,7 @@ jobs:
           if-no-files-found: error
 
       - name: Package desktop app bundle
+        shell: bash
         env:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
