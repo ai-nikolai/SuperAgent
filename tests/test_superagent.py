@@ -617,8 +617,26 @@ class ChatFlowTest(SuperAgentBase):
             self.assertTrue(os.path.isdir(session_dir))
             listed = manager.list_sessions("local", workdir=self.tmp)
             self.assertTrue(any(row["id"] == session_id for row in listed))
+            # Archiving is persisted in config and removed by unarchive/delete.
+            archived = manager.archive_session(
+                "local", session_id, "hi", self.tmp)
+            self.assertTrue(archived["ok"])
+            self.assertTrue(any(
+                row["host_id"] == "local" and row["id"] == session_id
+                for row in manager.state()["archived_sessions"]))
+            reloaded = config_mod.load_config()
+            self.assertIn(f"local:{session_id}",
+                          reloaded["archived_sessions"])
+            self.assertEqual(reloaded["archived_sessions"][
+                f"local:{session_id}"]["title"], "hi")
+            unarchived = manager.unarchive_session("local", session_id)
+            self.assertEqual(unarchived["archived_sessions"], [])
+            self.assertNotIn(f"local:{session_id}",
+                             config_mod.load_config()["archived_sessions"])
+            manager.archive_session("local", session_id, "hi")
             result = manager.delete_session("local", session_id)
             self.assertEqual(result["id"], session_id)
+            self.assertEqual(result["archived_sessions"], [])
             self.assertFalse(os.path.exists(session_dir))
             with self.assertRaises(NotFoundError):
                 manager.get_chat(snapshot["id"])
@@ -1211,6 +1229,23 @@ class ServerTest(SuperAgentBase):
             self.assertTrue(settings["settings"])
             status, closed = request(f"/api/chats/{chat_id}", "DELETE")
             self.assertEqual(status, 200)
+            status, archived = request(
+                "/api/hosts/local/sessions/http-demo/archive", "POST",
+                {"title": "Archived over HTTP"})
+            self.assertEqual(status, 200, archived)
+            self.assertEqual(archived["archived_sessions"][0]["id"],
+                             "http-demo")
+            self.assertEqual(archived["archived_sessions"][0]["title"],
+                             "Archived over HTTP")
+            status, state = request("/api/state")
+            self.assertEqual(status, 200)
+            self.assertEqual(state["archived_sessions"][0]["id"],
+                             "http-demo")
+            status, unarchived = request(
+                "/api/hosts/local/sessions/http-demo/unarchive", "POST",
+                {})
+            self.assertEqual(status, 200, unarchived)
+            self.assertEqual(unarchived["archived_sessions"], [])
             status, deleted = request(
                 f"/api/providers/{provider['provider']['id']}", "DELETE")
             self.assertEqual(status, 200)

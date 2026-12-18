@@ -56,6 +56,7 @@ def default_config():
         "providers": [],
         "default_provider": None,
         "session_providers": {},
+        "archived_sessions": {},
         "ui": {},
     }
 
@@ -175,6 +176,33 @@ def load_config():
             if key and value:
                 session_providers[key] = value
     result["session_providers"] = session_providers
+    raw_archived = config.get("archived_sessions")
+    archived_sessions = {}
+    if isinstance(raw_archived, dict):
+        for key, value in raw_archived.items():
+            if not isinstance(value, dict):
+                continue
+            host_id = str(value.get("host_id") or "").strip()
+            session_id = str(value.get("id") or "").strip()
+            key_text = str(key or "").strip()
+            if (not host_id or not session_id) and ":" in key_text:
+                host_part, session_part = key_text.split(":", 1)
+                host_id = host_id or host_part.strip()
+                session_id = session_id or session_part.strip()
+            if not host_id or not session_id:
+                continue
+            try:
+                archived_at = float(value.get("archived_at") or 0)
+            except (TypeError, ValueError):
+                archived_at = 0.0
+            archived_sessions[f"{host_id}:{session_id}"] = {
+                "host_id": host_id,
+                "id": session_id,
+                "title": str(value.get("title") or ""),
+                "workdir": str(value.get("workdir") or ""),
+                "archived_at": archived_at,
+            }
+    result["archived_sessions"] = archived_sessions
     return result
 
 

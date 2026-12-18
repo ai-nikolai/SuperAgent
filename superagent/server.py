@@ -297,6 +297,19 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(200, self.manager.export_session_to_local(
                 parts[2], parts[4], str(payload.get("workdir") or "")))
             return
+        if (len(parts) == 6 and parts[:2] == ["api", "hosts"]
+                and parts[3] == "sessions" and parts[5] in ("archive",
+                                                             "unarchive")):
+            payload = self._read_json()
+            if parts[5] == "archive":
+                self._send_json(200, self.manager.archive_session(
+                    parts[2], parts[4],
+                    title=str(payload.get("title") or ""),
+                    workdir=str(payload.get("workdir") or "")))
+            else:
+                self._send_json(200, self.manager.unarchive_session(
+                    parts[2], parts[4]))
+            return
         if len(parts) == 4 and parts[:2] == ["api", "hosts"]:
             host_id, action = parts[2], parts[3]
             if action == "test":

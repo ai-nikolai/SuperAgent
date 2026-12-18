@@ -64,10 +64,12 @@ fast web UI served from your own machine and shown in a native window.
   browser.
 - **Host-grouped sessions** — the sidebar always shows every configured host
   with its saved sessions in collapsible sections (including hosts with no
-  sessions or a connection error). Each session has a delete action with
-  confirmation; deleting the active session closes it cleanly. The sidebar
-  footer has three compact buttons for **Hosts**, **Providers** and
-  **Session settings**.
+  sessions or a connection error). Each session has an archive action that
+  hides it from the sidebar and a delete action with confirmation; deleting
+  the active session closes it cleanly. The **Archived** button in the
+  sessions header shows a searchable list of archived sessions with
+  **Unarchive** and **Open** actions. The sidebar footer has three compact
+  buttons for **Hosts**, **Providers** and **Session settings**.
 - **Theme picker** — Appearance opens a list of themes (System, Light, Solar
   Night) instead of cycling through them.
 - **In-app updates** — the prominent **Update** button in the top bar checks
@@ -383,9 +385,10 @@ python3.12 -m unittest discover -s tests -v
 ```
 
 The test suite covers the HTTP API/SSE/auth, streaming chat flow, permissions,
-cancel + auto-reconnect, full session settings, global model providers, update
-checking/install/relaunch scheduling, external tool providers (via mini-code's
-tests), zipapp building, the installed mini-code runtime, and a simulated SSH
+cancel + auto-reconnect, full session settings, archived sessions, global
+model providers, update checking/install/relaunch scheduling, external tool
+providers (via mini-code's tests), zipapp building, the installed mini-code
+runtime, and a simulated SSH
 host (a fake `ssh` binary executing the remote command) including remote
 installation, probing, sessions and reconnect. It runs against the installed
 pinned `mini-code-cli` distribution when no sibling checkout is present.

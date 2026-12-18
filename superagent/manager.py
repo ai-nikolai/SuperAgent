@@ -953,6 +953,13 @@ class Manager:
                 raise NotFoundError(f"unknown host {host_id!r}")
             self.config["hosts"] = [h for h in self.config["hosts"]
                                     if h["id"] != host_id]
+            archived = self.config.get("archived_sessions")
+            if isinstance(archived, dict):
+                for key in list(archived.keys()):
+                    record = archived.get(key)
+                    if (isinstance(record, dict)
+                            and str(record.get("host_id") or "") == host_id):
+                        archived.pop(key, None)
             if self.config.get("last_host") == host_id:
                 self.config["last_host"] = self.config["hosts"][0]["id"]
             config_mod.save_config(self.config)
@@ -1007,6 +1014,79 @@ class Manager:
                 return provider.get("id")
         return None
 
+    def _archived_sessions_locked(self):
+        archived = self.config.get("archived_sessions")
+        if not isinstance(archived, dict):
+            return []
+        result = []
+        for key, record in archived.items():
+            if not isinstance(record, dict):
+                continue
+            host_id = str(record.get("host_id") or "").strip()
+            session_id = str(record.get("id") or "").strip()
+            if not host_id or not session_id:
+                continue
+            try:
+                archived_at = float(record.get("archived_at") or 0)
+            except (TypeError, ValueError):
+                archived_at = 0.0
+            result.append({
+                "host_id": host_id,
+                "id": session_id,
+                "title": str(record.get("title") or ""),
+                "workdir": str(record.get("workdir") or ""),
+                "archived_at": archived_at,
+            })
+        result.sort(key=lambda item: item.get("archived_at") or 0,
+                    reverse=True)
+        return result
+
+    def archived_sessions(self):
+        with self._lock:
+            return self._archived_sessions_locked()
+
+    def archive_session(self, host_id, session_id, title="", workdir=""):
+        session_id = str(session_id or "").strip()
+        if not session_id:
+            raise ChatError("session id is required")
+        self.get_host(host_id)
+        key = f"{host_id}:{session_id}"
+        with self._lock:
+            archived = self.config.setdefault("archived_sessions", {})
+            existing = archived.get(key)
+            existing = existing if isinstance(existing, dict) else {}
+            record = {
+                "host_id": host_id,
+                "id": session_id,
+                "title": str(title or existing.get("title") or ""),
+                "workdir": str(workdir or existing.get("workdir") or ""),
+                "archived_at": existing.get("archived_at") or time.time(),
+            }
+            archived[key] = record
+            config_mod.save_config(self.config)
+            return {
+                "ok": True,
+                "archived": dict(record),
+                "archived_sessions": self._archived_sessions_locked(),
+            }
+
+    def unarchive_session(self, host_id, session_id):
+        session_id = str(session_id or "").strip()
+        if not session_id:
+            raise ChatError("session id is required")
+        key = f"{host_id}:{session_id}"
+        with self._lock:
+            archived = self.config.get("archived_sessions")
+            changed = False
+            if isinstance(archived, dict) and archived.pop(key, None) is not None:
+                changed = True
+            if changed:
+                config_mod.save_config(self.config)
+            return {
+                "ok": True,
+                "archived_sessions": self._archived_sessions_locked(),
+            }
+
     def list_sessions(self, host_id, workdir=None):
         host = self.get_host(host_id)
         sessions = hosts_mod.list_host_sessions(host, self.config,
@@ -1060,11 +1140,20 @@ class Manager:
             host, self.config, session_id, workdir=workdir)
         with self._lock:
             mapping = self.config.get("session_providers")
+            changed = False
+            key = f"{host_id}:{session_id}"
             if isinstance(mapping, dict):
-                key = f"{host_id}:{session_id}"
                 if mapping.pop(key, None) is not None:
-                    config_mod.save_config(self.config)
-        return {"ok": True, "id": session_id, "closed_chats": closed}
+                    changed = True
+            archived = self.config.get("archived_sessions")
+            if isinstance(archived, dict):
+                if archived.pop(key, None) is not None:
+                    changed = True
+            if changed:
+                config_mod.save_config(self.config)
+            archived_sessions = self._archived_sessions_locked()
+        return {"ok": True, "id": session_id, "closed_chats": closed,
+                "archived_sessions": archived_sessions}
 
     def export_session_to_local(self, host_id, session_id, workdir=""):
         host = self.get_host(host_id)
@@ -1475,6 +1564,7 @@ class Manager:
             providers = [config_mod.public_provider(p)
                          for p in self.config.get("providers", [])]
             default_provider = self.config.get("default_provider")
+            archived_sessions = self._archived_sessions_locked()
         return {
             "app": "SuperAgent",
             "version": __version__,
@@ -1483,5 +1573,6 @@ class Manager:
             "recent_workdirs": recent,
             "providers": providers,
             "default_provider": default_provider,
+            "archived_sessions": archived_sessions,
             "chats": chats,
         }

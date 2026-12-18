@@ -190,6 +190,12 @@ const api = {
   exportSession: (hostId, sessionId, workdir) => api.request(`/api/hosts/${encodeURIComponent(hostId)}/sessions/${encodeURIComponent(sessionId)}/export`, {
     method: "POST", body: { workdir },
   }),
+  archiveSession: (hostId, sessionId, title, workdir) => api.request(`/api/hosts/${encodeURIComponent(hostId)}/sessions/${encodeURIComponent(sessionId)}/archive`, {
+    method: "POST", body: { title, workdir },
+  }),
+  unarchiveSession: (hostId, sessionId) => api.request(`/api/hosts/${encodeURIComponent(hostId)}/sessions/${encodeURIComponent(sessionId)}/unarchive`, {
+    method: "POST", body: {},
+  }),
   providers: () => api.request("/api/providers"),
   upsertProvider: (payload) => api.request("/api/providers", { method: "POST", body: payload }),
   deleteProvider: (id) => api.request(`/api/providers/${encodeURIComponent(id)}`, { method: "DELETE" }),
@@ -251,7 +257,7 @@ function savedCollapsedHosts() {
 }
 
 const store = {
-  state: { hosts: [], last_host: "local", recent_workdirs: [], providers: [], default_provider: null, chats: [] },
+  state: { hosts: [], last_host: "local", recent_workdirs: [], providers: [], default_provider: null, archived_sessions: [], chats: [] },
   activeHostId: null,
   sessionsByHost: {},
   hostSessionsMeta: {},
@@ -280,8 +286,8 @@ const els = {};
 function cacheEls() {
   for (const id of [
     "app", "sidebar", "sidebar-close", "sidebar-open", "sidebar-scrim",
-    "new-chat-btn", "hosts-btn", "refresh-sessions",
-    "sessions-list", "settings-btn", "providers-btn", "app-version",
+    "new-chat-btn", "hosts-btn", "refresh-sessions", "archived-btn",
+    "archived-count", "sessions-list", "settings-btn", "providers-btn", "app-version",
     "brand-home", "home-view", "chat-pane",
     "chat-title", "chat-meta", "context-meter", "context-fill",
     "context-percent", "drawer-toggle",
@@ -385,6 +391,30 @@ function allSessions() {
   return hosts().flatMap((host) => hostSessions(host.id));
 }
 
+function archivedSessions() {
+  return Array.isArray(store.state.archived_sessions) ? store.state.archived_sessions : [];
+}
+
+function archivedSessionKey(hostId, sessionId) {
+  return `${hostId}:${sessionId}`;
+}
+
+function archivedSessionMap() {
+  const map = new Map();
+  for (const item of archivedSessions()) {
+    if (item && item.host_id && item.id) map.set(archivedSessionKey(item.host_id, item.id), item);
+  }
+  return map;
+}
+
+function renderArchivedButton() {
+  const count = archivedSessions().length;
+  const badge = els["archived-count"];
+  if (!badge) return;
+  badge.textContent = count ? String(count) : "";
+  badge.classList.toggle("hidden", !count);
+}
+
 function toggleHostGroup(hostId) {
   if (store.collapsedHosts.has(hostId)) store.collapsedHosts.delete(hostId);
   else store.collapsedHosts.add(hostId);
@@ -393,14 +423,18 @@ function toggleHostGroup(hostId) {
 }
 
 function renderSessions() {
+  renderArchivedButton();
   const list = els["sessions-list"];
   const hostList = hosts();
   if (!hostList.length) {
     list.innerHTML = `<div class="sessions-empty">No hosts configured.</div>`;
     return;
   }
+  const archivedMap = archivedSessionMap();
   list.innerHTML = hostList.map((host) => {
-    const sessions = hostSessions(host.id);
+    const allHostSessions = hostSessions(host.id);
+    const sessions = allHostSessions.filter((session) => !archivedMap.has(archivedSessionKey(host.id, session.id)));
+    const hiddenCount = allHostSessions.length - sessions.length;
     const meta = store.hostSessionsMeta[host.id] || {};
     const collapsed = store.collapsedHosts.has(host.id);
     const activeId = store.chat && store.chat.host_id === host.id
@@ -412,7 +446,9 @@ function renderSessions() {
       } else if (meta.loading && !sessions.length) {
         body = `<div class="sessions-host-message">Loading sessions…</div>`;
       } else if (!sessions.length) {
-        body = `<div class="sessions-host-message">No sessions yet on this host.</div>`;
+        body = hiddenCount
+          ? `<div class="sessions-host-message">All ${hiddenCount} session${hiddenCount === 1 ? "" : "s"} archived. <button type="button" class="sessions-link" data-open-archived>View archived</button></div>`
+          : `<div class="sessions-host-message">No sessions yet on this host.</div>`;
       } else {
         body = sessions.map((session) => {
           const active = activeId && session.id === activeId;
@@ -425,6 +461,7 @@ function renderSessions() {
               <div class="session-title">${escapeHtml(title)}</div>
               <div class="session-sub"><span class="session-dot ${active ? "live" : ""}"></span><span>${escapeHtml(metaText)}</span></div>
             </button>
+            <button class="session-archive" type="button" data-archive-session="${escapeHtml(session.id)}" data-archive-host="${escapeHtml(host.id)}" title="Archive session" aria-label="Archive session">⊟</button>
             ${canExport ? `<button class="session-export" type="button" data-export-session="${escapeHtml(session.id)}" data-export-host="${escapeHtml(host.id)}" title="Export session to Local" aria-label="Export session to Local">⇩</button>` : ""}
             <button class="session-delete" type="button" data-delete-session="${escapeHtml(session.id)}" data-delete-host="${escapeHtml(host.id)}" title="Delete session" aria-label="Delete session">✕</button>
           </div>`;
@@ -2379,7 +2416,9 @@ function renderHome() {
   const hostDesc = hosts().length
     ? `${hosts().length} configured · local and SSH`
     : "Add local or remote SSH hosts";
-  const sessionsTotal = allSessions().length;
+  const archivedKeys = archivedSessionMap();
+  const sessionsTotal = allSessions().filter((session) => !archivedKeys.has(archivedSessionKey(session.host_id, session.id))).length;
+  const archivedTotal = archivedSessions().length;
   const sessionCard = chat ? `
     <div class="home-session-name">${escapeHtml(chat.title || "New session")}</div>
     <div class="home-session-meta">${escapeHtml(host ? host.name : chat.host_id)} · ${escapeHtml(provider ? provider.name : "session settings")}${state.model ? " · " + escapeHtml(state.model) : ""}</div>
@@ -2438,7 +2477,7 @@ function renderHome() {
         <div class="home-stats">
           <span><strong>${hosts().length}</strong> host${hosts().length === 1 ? "" : "s"}</span>
           <span><strong>${providers().length}</strong> provider${providers().length === 1 ? "" : "s"}</span>
-          <span><strong>${sessionsTotal}</strong> session${sessionsTotal === 1 ? "" : "s"} across ${hosts().length} host${hosts().length === 1 ? "" : "s"}</span>
+          <span><strong>${sessionsTotal}</strong> session${sessionsTotal === 1 ? "" : "s"} across ${hosts().length} host${hosts().length === 1 ? "" : "s"}${archivedTotal ? ` · <strong>${archivedTotal}</strong> archived` : ""}</span>
         </div>
       </div>
     </div>
@@ -2900,6 +2939,105 @@ async function resumeSession(session, hostId) {
   }
 }
 
+async function archiveSession(session, hostId) {
+  if (!session) return;
+  try {
+    const res = await api.archiveSession(hostId, session.id, session.title || "", session.allowed_dir || "");
+    store.state.archived_sessions = res.archived_sessions || [];
+    renderSessions();
+    if (store.showHome) renderHome();
+    toast("Session archived", "ok");
+  } catch (err) {
+    toast(err.message, "error");
+  }
+}
+
+function openArchivedModal() {
+  let query = "";
+  const renderList = () => {
+    const container = $("#archived-list");
+    if (!container) return;
+    const archived = archivedSessions().slice().sort((a, b) => Number(b.archived_at || 0) - Number(a.archived_at || 0));
+    if (!archived.length) {
+      container.innerHTML = `<div class="modal-busy">No archived sessions.</div>`;
+      return;
+    }
+    const needle = query.trim().toLowerCase();
+    const items = archived.map((record) => {
+      const host = hostById(record.host_id);
+      const live = hostSessions(record.host_id).find((session) => session.id === record.id) || null;
+      const title = (live && live.title) || record.title || "(untitled session)";
+      const turns = Number((live && live.turns) || 0);
+      const metaBits = [
+        host ? host.name : record.host_id,
+        live ? formatRelative(live.updated_at) : "",
+        turns ? `${turns} turn${turns === 1 ? "" : "s"}` : "",
+        record.archived_at ? `archived ${formatRelative(record.archived_at)}` : "",
+      ].filter(Boolean);
+      const haystack = `${title} ${record.id} ${record.host_id} ${host ? host.name : ""}`.toLowerCase();
+      return { record, live, title, metaBits, haystack };
+    }).filter((item) => !needle || item.haystack.includes(needle));
+    if (!items.length) {
+      container.innerHTML = `<div class="modal-busy">No archived sessions match “${escapeHtml(query.trim())}”.</div>`;
+      return;
+    }
+    container.innerHTML = items.map(({ record, live, title, metaBits }) => `<div class="archived-row">
+      <div class="archived-main">
+        <div class="archived-title">${escapeHtml(title)}</div>
+        <div class="archived-meta">${escapeHtml(metaBits.join(" · "))}${metaBits.length ? " · " : ""}<code>${escapeHtml(record.id)}</code></div>
+      </div>
+      <div class="archived-actions">
+        ${live ? `<button class="ghost-btn" type="button" data-open-archived-session="${escapeHtml(record.id)}" data-open-archived-host="${escapeHtml(record.host_id)}">Open</button>` : ""}
+        <button class="ghost-btn" type="button" data-unarchive-session="${escapeHtml(record.id)}" data-unarchive-host="${escapeHtml(record.host_id)}">Unarchive</button>
+      </div>
+    </div>`).join("");
+  };
+  openModal(`${modalHead("Archived sessions", "Archived sessions are hidden from the sidebar. Unarchive one to bring it back.")}
+    <div class="modal-section">
+      <input id="archived-search" class="input" placeholder="Search archived sessions by title, host or session ID…" autocomplete="off" spellcheck="false">
+    </div>
+    <div id="archived-list" class="archived-list"></div>
+    <div class="modal-actions">
+      <span class="spacer"></span>
+      <button class="ghost-btn" data-modal-close>Done</button>
+    </div>`, { wide: true });
+  renderList();
+  const search = $("#archived-search");
+  if (search) {
+    search.addEventListener("input", () => { query = search.value; renderList(); });
+    if (archivedSessions().length) setTimeout(() => search.focus(), 20);
+  }
+  $("#archived-list").addEventListener("click", async (e) => {
+    const unarchiveBtn = e.target.closest("[data-unarchive-session]");
+    if (unarchiveBtn) {
+      const hostId = unarchiveBtn.dataset.unarchiveHost;
+      const sessionId = unarchiveBtn.dataset.unarchiveSession;
+      unarchiveBtn.disabled = true;
+      try {
+        const res = await api.unarchiveSession(hostId, sessionId);
+        store.state.archived_sessions = res.archived_sessions || [];
+        renderSessions();
+        renderList();
+        toast("Session unarchived", "ok");
+        loadSessions();
+      } catch (err) {
+        unarchiveBtn.disabled = false;
+        toast(err.message, "error");
+      }
+      return;
+    }
+    const openBtn = e.target.closest("[data-open-archived-session]");
+    if (openBtn) {
+      const hostId = openBtn.dataset.openArchivedHost;
+      const sessionId = openBtn.dataset.openArchivedSession;
+      const live = hostSessions(hostId).find((session) => session.id === sessionId);
+      if (!live) { toast("Session is not available on its host right now", "error"); return; }
+      closeModal();
+      resumeSession(live, hostId);
+    }
+  });
+}
+
 function confirmDeleteSession(session, hostId) {
   if (!session) return;
   const host = hostById(hostId);
@@ -2920,7 +3058,10 @@ function confirmDeleteSession(session, hostId) {
     btn.disabled = true;
     btn.textContent = "Deleting…";
     try {
-      await api.deleteSession(hostId, session.id);
+      const deleted = await api.deleteSession(hostId, session.id);
+      if (deleted && Array.isArray(deleted.archived_sessions)) {
+        store.state.archived_sessions = deleted.archived_sessions;
+      }
       if (store.chat && store.chat.host_id === hostId && store.chat.mini_session_id === session.id) {
         closeModal();
         detachChat();
@@ -3158,6 +3299,7 @@ function bindEvents() {
   });
   els["new-chat-btn"].addEventListener("click", () => openNewChatModal());
   els["hosts-btn"].addEventListener("click", () => openHostsModal());
+  els["archived-btn"].addEventListener("click", () => openArchivedModal());
   els["refresh-sessions"].addEventListener("click", () => loadSessions());
   els["settings-btn"].addEventListener("click", () => openSettingsModal());
   els["providers-btn"].addEventListener("click", () => openProvidersModal());
@@ -3186,6 +3328,17 @@ function bindEvents() {
   els["sidebar-open"].addEventListener("click", openSidebar);
   els["sidebar-scrim"].addEventListener("click", closeSidebar);
   els["sessions-list"].addEventListener("click", (e) => {
+    if (e.target.closest("[data-open-archived]")) {
+      openArchivedModal();
+      return;
+    }
+    const archiveBtn = e.target.closest("[data-archive-session]");
+    if (archiveBtn) {
+      const hostId = archiveBtn.dataset.archiveHost;
+      const session = hostSessions(hostId).find((s) => s.id === archiveBtn.dataset.archiveSession);
+      if (session) archiveSession(session, hostId);
+      return;
+    }
     const exportBtn = e.target.closest("[data-export-session]");
     if (exportBtn) {
       const hostId = exportBtn.dataset.exportHost;

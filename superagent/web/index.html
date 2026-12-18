@@ -20,7 +20,10 @@
     <button class="new-chat-btn" id="new-chat-btn"><span class="plus">+</span> New session</button>
     <div class="sessions-head">
       <span>SESSIONS</span>
-      <button class="icon-btn tiny" id="refresh-sessions" title="Refresh sessions" aria-label="Refresh sessions">↻</button>
+      <span class="sessions-head-actions">
+        <button class="sessions-link" id="archived-btn" type="button" title="Show archived sessions">Archived<span class="archived-count hidden" id="archived-count"></span></button>
+        <button class="icon-btn tiny" id="refresh-sessions" title="Refresh sessions" aria-label="Refresh sessions">↻</button>
+      </span>
     </div>
     <div class="sessions-list" id="sessions-list"></div>
     <div class="sidebar-foot">
