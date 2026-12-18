@@ -379,6 +379,15 @@ button { cursor: pointer; }
   border-radius: 12px; padding: 10px 14px; color: var(--text);
   white-space: pre-wrap; overflow-wrap: anywhere;
 }
+.entry-message.user .message-body.md { white-space: normal; overflow-wrap: anywhere; }
+.entry-message.user .message-body.md p { margin: 0 0 7px; }
+.entry-message.user .message-body.md p:last-child { margin-bottom: 0; }
+.entry-message.user .message-body.md pre { background: var(--code-bg); }
+.entry-message .role-name { display: inline-flex; align-items: center; gap: 8px; }
+.entry-time {
+  margin-left: auto; font-family: var(--font-mono); font-size: 10px; font-weight: 500;
+  letter-spacing: 0; text-transform: none; color: var(--faint); white-space: nowrap;
+}
 .entry-message.assistant .message-body { padding: 0 2px; overflow-wrap: anywhere; }
 .entry-message.assistant .role-label .dot { color: var(--accent); }
 .entry-interrupted-badge {
@@ -399,6 +408,8 @@ button { cursor: pointer; }
 .md h1 { font-size: 18px; } .md h2 { font-size: 16px; } .md h3 { font-size: 14.5px; } .md h4 { font-size: 13.5px; }
 .md ul, .md ol { margin: 4px 0 9px; padding-left: 22px; }
 .md li { margin: 2px 0; }
+.md li.md-task { list-style: none; margin-left: -19px; }
+.md li.md-task input[type="checkbox"] { accent-color: var(--accent); margin: 0 5px 0 0; vertical-align: -1px; }
 .md blockquote { margin: 8px 0; padding: 4px 12px; border-left: 3px solid var(--border-strong); color: var(--muted); }
 .md a { color: var(--accent); text-decoration: none; }
 .md a:hover { text-decoration: underline; }
@@ -693,6 +704,35 @@ textarea.input { min-height: 70px; resize: vertical; font-family: var(--font-mon
 .modal-actions .spacer { flex: 1; }
 .form-error { color: var(--danger); background: var(--danger-soft); border-radius: 8px; padding: 7px 10px; font-size: 12.3px; margin-top: 10px; }
 .modal-busy { color: var(--muted); font-size: 12px; }
+.command-window { display: flex; flex-direction: column; gap: 14px; }
+.command-group-title {
+  font-size: 10px; font-weight: 650; letter-spacing: 0.07em; text-transform: uppercase;
+  color: var(--faint); margin-bottom: 6px;
+}
+.command-row {
+  display: grid; grid-template-columns: 180px 1fr; gap: 10px; align-items: baseline;
+  padding: 6px 0; border-bottom: 1px solid var(--border); font-size: 12.5px;
+}
+.command-row:last-child { border-bottom: 0; }
+.command-row code {
+  font-family: var(--font-mono); font-size: 11.8px; color: var(--accent);
+  background: var(--accent-soft); border: 1px solid var(--border);
+  border-radius: 6px; padding: 2px 6px; justify-self: start;
+}
+.command-row span { color: var(--text-soft); line-height: 1.45; }
+.history-window-list { display: flex; flex-direction: column; gap: 5px; max-height: 55vh; overflow-y: auto; }
+.history-window-row {
+  display: flex; align-items: center; gap: 9px; padding: 8px 10px;
+  border: 1px solid var(--border); border-radius: 9px; background: var(--bg);
+  font-size: 12.5px;
+}
+.history-turn {
+  flex: 0 0 auto; font-size: 10px; font-weight: 650; text-transform: uppercase;
+  letter-spacing: 0.05em; color: var(--accent); background: var(--accent-soft);
+  border-radius: 5px; padding: 2px 6px;
+}
+.history-what { flex: 1; min-width: 0; color: var(--text-soft); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.history-window-row code { flex: 0 0 auto; font-family: var(--font-mono); font-size: 10.5px; color: var(--faint); }
 .archived-list { max-height: 52vh; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; padding-right: 2px; }
 .archived-row {
   display: flex; align-items: center; gap: 10px; padding: 9px 10px;

@@ -34,6 +34,17 @@ function formatRelative(ts) {
   return new Date(Number(ts) * 1000).toLocaleDateString();
 }
 
+function formatTimestamp(ts) {
+  const value = Number(ts || 0);
+  if (!value) return "";
+  const date = new Date(value * 1000);
+  if (Number.isNaN(date.getTime())) return "";
+  const now = new Date();
+  const time = date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  if (date.toDateString() === now.toDateString()) return time;
+  return `${date.toLocaleDateString([], { month: "short", day: "numeric" })}, ${time}`;
+}
+
 function formatNumber(n) {
   const value = Number(n || 0);
   return value.toLocaleString("en-US");
@@ -104,7 +115,15 @@ function renderMarkdown(source) {
   const closeList = () => {
     if (list) { html.push(`</${list}>`); list = null; }
   };
-  for (const line of lines) {
+  const tableSeparator = /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)+\|?\s*$/;
+  const splitTableRow = (line) => {
+    let trimmed = line.trim();
+    if (trimmed.startsWith("|")) trimmed = trimmed.slice(1);
+    if (trimmed.endsWith("|")) trimmed = trimmed.slice(0, -1);
+    return trimmed.split("|").map((cell) => cell.trim());
+  };
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
     const codeMatch = line.match(/^\u0000CODE(\d+)\u0000$/);
     if (codeMatch) {
       flushPara(); closeList();
@@ -113,6 +132,19 @@ function renderMarkdown(source) {
       continue;
     }
     if (/^\s*$/.test(line)) { flushPara(); closeList(); continue; }
+    if (line.includes("|") && i + 1 < lines.length && tableSeparator.test(lines[i + 1])) {
+      flushPara(); closeList();
+      const headers = splitTableRow(line);
+      i += 1;
+      const rows = [];
+      while (i + 1 < lines.length && lines[i + 1].includes("|")
+             && !/^\s*$/.test(lines[i + 1])) {
+        i += 1;
+        rows.push(splitTableRow(lines[i]));
+      }
+      html.push(`<table><thead><tr>${headers.map((cell) => `<th>${renderInline(cell)}</th>`).join("")}</tr></thead><tbody>${rows.map((row) => `<tr>${headers.map((_, index) => `<td>${renderInline(row[index] || "")}</td>`).join("")}</tr>`).join("")}</tbody></table>`);
+      continue;
+    }
     const heading = line.match(/^(#{1,4})\s+(.*)$/);
     if (heading) {
       flushPara(); closeList();
@@ -132,7 +164,12 @@ function renderMarkdown(source) {
     if (bullet) {
       flushPara();
       if (list !== "ul") { closeList(); html.push("<ul>"); list = "ul"; }
-      html.push(`<li>${renderInline(bullet[1])}</li>`);
+      const task = bullet[1].match(/^\[([ xX])\]\s+(.*)$/);
+      if (task) {
+        html.push(`<li class="md-task"><input type="checkbox" disabled ${task[1].toLowerCase() === "x" ? "checked" : ""}> ${renderInline(task[2])}</li>`);
+      } else {
+        html.push(`<li>${renderInline(bullet[1])}</li>`);
+      }
       continue;
     }
     const numbered = line.match(/^\s*\d+[.)]\s+(.*)$/);
@@ -211,6 +248,9 @@ const api = {
   command: (id, command, fields = {}) => api.request(`/api/chats/${encodeURIComponent(id)}/command`, {
     method: "POST", body: { command, ...fields },
   }),
+  history: (id) => api.request(`/api/chats/${encodeURIComponent(id)}/history`, {
+    method: "POST", body: {},
+  }),
   settings: (id) => api.request(`/api/chats/${encodeURIComponent(id)}/settings`),
   setSettings: (id, changes) => api.request(`/api/chats/${encodeURIComponent(id)}/settings`, {
     method: "POST", body: { changes },
@@ -237,15 +277,18 @@ const api = {
 // ---------------------------------------------------------------------------
 
 const SLASH_COMMANDS = [
-  ["/help", "show available commands"],
-  ["/plan", "show current goal and plan"],
-  ["/todo", "show the dynamic todo list"],
-  ["/context", "show context window usage"],
-  ["/background", "show background tasks"],
-  ["/history", "list recorded conversation turns"],
+  ["/help", "open the mini-code commands window"],
+  ["/settings", "open session settings"],
+  ["/plan", "open the plan panel"],
+  ["/todo", "open the todo list panel"],
+  ["/context", "open the context breakdown panel"],
+  ["/background", "open background tasks"],
+  ["/history", "open recorded conversation turns"],
+  ["/expand", "show tool call detail"],
+  ["/skip-plan", "send a prompt without plan mode"],
   ["/reset", "rewind the conversation"],
-  ["/settings", "show session settings"],
   ["/image", "stage an image for the next message"],
+  ["/clear", "dismiss command output and notices"],
   ["/quit", "save and end the session"],
 ];
 
@@ -886,21 +929,30 @@ function renderToolParams(name, params) {
   return `<pre class="tool-pre">${escapeHtml(text.length > 6000 ? text.slice(0, 6000) + "\n…" : text)}</pre>`;
 }
 
+function entryTimeHtml(entry) {
+  const label = formatTimestamp(entry && entry.created_at);
+  if (!label) return "";
+  const raw = new Date(Number(entry.created_at) * 1000);
+  const title = Number.isNaN(raw.getTime()) ? "" : raw.toLocaleString();
+  return `<time class="entry-time" datetime="${Number.isNaN(raw.getTime()) ? "" : raw.toISOString()}" title="${escapeHtml(title)}">${escapeHtml(label)}</time>`;
+}
+
 function renderEntry(entry) {
   if (!entry) return "";
   if (entry.type === "message") {
     const reasoning = entry.reasoning
       ? `<details class="reasoning-details"><summary>Reasoning</summary><div class="reasoning-body">${escapeHtml(entry.reasoning)}</div></details>`
       : "";
+    const when = entryTimeHtml(entry);
     if (entry.role === "user") {
       return `<div class="entry entry-message user">
-        <div class="role-label">You</div>
-        <div class="message-body">${escapeHtml(entry.content || "")}</div>
+        <div class="role-label"><span class="role-name">You</span>${when}</div>
+        <div class="message-body md">${renderMarkdown(entry.content || "")}</div>
       </div>`;
     }
     const badge = entry.interrupted ? `<span class="entry-interrupted-badge">stopped</span>` : "";
     return `<div class="entry entry-message assistant">
-      <div class="role-label"><span class="dot">●</span> Assistant ${badge}</div>
+      <div class="role-label"><span class="role-name"><span class="dot">●</span> Assistant ${badge}</span>${when}</div>
       ${reasoning}
       <div class="message-body md">${renderMarkdown(entry.content || "")}</div>
     </div>`;
@@ -969,7 +1021,7 @@ function updateStreamingDom() {
     node.className = "entry entry-message assistant streaming-block";
     node.innerHTML = `<div class="role-label"><span class="dot">●</span> Assistant</div>
       <details class="reasoning-details hidden" open><summary>Thinking…</summary><div class="reasoning-body"></div></details>
-      <div class="streaming-text"></div>
+      <div class="streaming-text md"></div>
       <div class="streaming-activity"><span class="spinner"></span><span class="activity-text"></span></div>`;
     t.appendChild(node);
   } else if (t.lastElementChild !== node) {
@@ -986,7 +1038,7 @@ function updateStreamingDom() {
   } else {
     details.classList.add("hidden");
   }
-  textNode.textContent = content;
+  textNode.innerHTML = content ? renderMarkdown(content) : "";
   if (thinking) {
     activity.classList.remove("hidden");
     const st = chat.status || {};
@@ -2904,6 +2956,115 @@ function handleProtocolEvent(event) {
 }
 
 // ---------------------------------------------------------------------------
+// interactive mini-code command windows
+// ---------------------------------------------------------------------------
+
+function openCommandDrawer(tab) {
+  if (!store.chat) return;
+  store.drawerTab = tab;
+  store.drawerOpen = true;
+  updateRefreshTimer();
+  if (tab !== "overview") refreshStateSilent();
+  renderDrawer();
+}
+
+function openCommandHelpModal() {
+  const groups = [
+    ["Session", [
+      ["/settings", "Open the session settings window"],
+      ["/context", "Open the context breakdown panel"],
+      ["/plan", "Open the plan panel"],
+      ["/todo", "Open the todo list panel"],
+      ["/background", "Open the background tasks panel"],
+      ["/history", "Browse recorded conversation turns"],
+    ]],
+    ["Chat", [
+      ["/help", "Open this commands window"],
+      ["/expand [n]", "Show detail of the nth most recent tool call"],
+      ["/skip-plan <prompt>", "Send a prompt without generating or reviewing a plan"],
+      ["/image <path>", "Stage an image for the next message"],
+      ["/reset [<n>|last]", "Rewind the conversation to the end of turn n"],
+      ["/clear", "Dismiss command output and notices"],
+      ["/quit, /exit", "Save the session and exit"],
+    ]],
+  ];
+  openModal(`${modalHead("mini-code commands", "Slash commands run inside mini-code. Common ones open an interactive SuperAgent window.")}
+    <div class="command-window">
+      ${groups.map(([title, rows]) => `<div class="command-group">
+        <div class="command-group-title">${escapeHtml(title)}</div>
+        ${rows.map(([command, description]) => `<div class="command-row">
+          <code>${escapeHtml(command)}</code>
+          <span>${escapeHtml(description)}</span>
+        </div>`).join("")}
+      </div>`).join("")}
+    </div>
+    <div class="modal-actions">
+      <span class="spacer"></span>
+      <button class="primary-btn" data-modal-close>Close</button>
+    </div>`);
+}
+
+async function openHistoryWindow() {
+  const chat = store.chat;
+  if (!chat) return;
+  openModal(`${modalHead("Conversation history", "Recorded turns for this mini-code session.")}
+    <div id="history-window-body"><div class="modal-busy">Loading history…</div></div>
+    <div class="modal-actions">
+      <span class="spacer"></span>
+      <button class="ghost-btn" data-modal-close>Close</button>
+    </div>`, { wide: true });
+  try {
+    const result = await api.history(chat.id);
+    const body = $("#history-window-body");
+    if (!body) return;
+    const rows = Array.isArray(result.rows) ? result.rows : [];
+    if (!rows.length) {
+      body.innerHTML = `<div class="modal-busy">No recorded turns yet.</div>`;
+      return;
+    }
+    body.innerHTML = `<div class="history-window-list">${rows.map((row) => `<div class="history-window-row">
+      <span class="history-turn">Turn ${escapeHtml(row.turn ?? "?")}</span>
+      <span class="history-what">${escapeHtml(row.what || "?")}</span>
+      <code>history_${escapeHtml(row.history_file ?? 0)}.json#${escapeHtml(row.index ?? 0)}</code>
+    </div>`).join("")}</div>`;
+  } catch (err) {
+    const body = $("#history-window-body");
+    if (body) body.innerHTML = `<div class="form-error">${escapeHtml(err.message)}</div>`;
+  }
+}
+
+function clearCommandOutput() {
+  const chat = store.chat;
+  if (!chat) return false;
+  const before = (chat.transcript || []).length;
+  chat.transcript = (chat.transcript || []).filter((entry) =>
+    !(entry.type === "panel" && entry.panel === "command")
+    && !(entry.type === "notice" && (entry.level === "info" || entry.level === "ok")));
+  renderTranscript();
+  if ((chat.transcript || []).length !== before) toast("Command output cleared", "ok");
+  return true;
+}
+
+async function handleInteractiveCommand(text) {
+  const match = String(text || "").trim().match(/^\/([^\s]+)(?:\s+([\s\S]*))?$/);
+  if (!match) return false;
+  const name = match[1].toLowerCase();
+  const arg = (match[2] || "").trim();
+  if (name === "help") { openCommandHelpModal(); return true; }
+  if (name === "settings") { await openSettingsModal(); return true; }
+  if (name === "context") { openCommandDrawer("overview"); return true; }
+  if (name === "plan") { openCommandDrawer("plan"); return true; }
+  if (name === "todo") { openCommandDrawer("todos"); return true; }
+  if (name === "background" || name === "bg" || name === "tasks") {
+    openCommandDrawer("tasks");
+    return true;
+  }
+  if (name === "history" && !arg) { await openHistoryWindow(); return true; }
+  if (name === "clear") return clearCommandOutput();
+  return false;
+}
+
+// ---------------------------------------------------------------------------
 // actions
 // ---------------------------------------------------------------------------
 
@@ -2919,6 +3080,9 @@ async function sendPromptText(text) {
   if (!chat.connected) { toast("Not connected to mini-code", "error"); return false; }
   const trimmedSlash = String(text || "").trim();
   const isSlash = trimmedSlash.startsWith("/");
+  if (isSlash && await handleInteractiveCommand(trimmedSlash)) {
+    return true;
+  }
   if (isSlash) {
     chat.transcript.push({
       id: localEntryId(), type: "message", role: "user",

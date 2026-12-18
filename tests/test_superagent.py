@@ -436,6 +436,8 @@ class ChatFlowTest(SuperAgentBase):
             self.assertEqual(messages[0]["content"], "hi")
             self.assertEqual(messages[1]["content"],
                              "Hello from SuperAgent")
+            self.assertTrue(all(entry.get("created_at") > 0
+                                for entry in messages))
             self.assertEqual(final["state"]["usage"]["total_tokens"], 9)
             self.assertEqual(final["title"], "hi")
             breakdown = final["state"]["context"]["breakdown"]
@@ -1231,6 +1233,10 @@ class ServerTest(SuperAgentBase):
             status, settings = request(f"/api/chats/{chat_id}/settings")
             self.assertEqual(status, 200)
             self.assertTrue(settings["settings"])
+            status, history = request(
+                f"/api/chats/{chat_id}/history", "POST", {})
+            self.assertEqual(status, 200, history)
+            self.assertTrue(history.get("rows"))
             status, closed = request(f"/api/chats/{chat_id}", "DELETE")
             self.assertEqual(status, 200)
             status, archived = request(

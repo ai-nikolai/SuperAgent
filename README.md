@@ -73,12 +73,20 @@ fast web UI served from your own machine and shown in a native window.
   settings** sits next to **Context** in the top bar.
 - **Theme picker** — Appearance opens a list of themes (System, Light, Solar
   Night) instead of cycling through them.
-- **In-app updates** — the prominent **Update** button in the top bar checks
+- **In-app updates** — the **Update** button in the sidebar footer checks
   PyPI, highlights and shows the new version when available, installs it with
   `pip`, and relaunches the server on the same port/token; the open window
   reloads into the new version.
+- **Transcript polish** — user and assistant messages carry local timestamps
+  and render markdown (headings, lists, tables, task lists, links, code blocks,
+  blockquotes); streaming assistant text also renders markdown live.
 - **Crescent app icon** — solar crescent icon in the favicon, UI, macOS
   Dock/WKWebView shell, Windows/Linux executable icon and single-file builds.
+- **Interactive mini-code commands** — slash commands open proper windows
+  instead of dumping text into the transcript: `/help` opens a command window
+  with a Close button, `/settings` opens the session settings modal,
+  `/context`/`/plan`/`/todo`/`/background` open the matching context drawer tab,
+  and `/history` opens a recorded-turn window.
 - **Really minimal UI** — a session rail, streaming transcript with tool cards
   and diffs, inline permission prompts, a context drawer (plan, todos,
   background tasks, tokens, context window) and context-aware settings overlays.

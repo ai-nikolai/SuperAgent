@@ -140,13 +140,14 @@ class Chat:
         self._seq += 1
         return f"e{self._seq}"
 
-    def _entry_message(self, role, content, reasoning=None, interrupted=False):
+    def _entry_message(self, role, content, reasoning=None, interrupted=False,
+                       created_at=None):
         entry = {
             "id": self._new_entry_id(),
             "type": "message",
             "role": role,
             "content": content or "",
-            "created_at": time.time(),
+            "created_at": time.time() if created_at is None else created_at,
         }
         if reasoning:
             entry["reasoning"] = reasoning
@@ -199,13 +200,18 @@ class Chat:
                     continue
                 if not str(content).strip():
                     continue
-                entries.append(self._entry_message("user", content))
+                entries.append(self._entry_message(
+                    "user", content,
+                    created_at=message.get("created_at")
+                    or message.get("timestamp") or 0))
             elif role == "assistant":
                 reasoning = message.get("reasoning_content") or None
                 calls = message.get("tool_calls") or []
                 if str(content).strip() or reasoning:
                     entries.append(self._entry_message(
-                        "assistant", content, reasoning=reasoning))
+                        "assistant", content, reasoning=reasoning,
+                        created_at=message.get("created_at")
+                        or message.get("timestamp") or 0))
                 for call in calls:
                     if not isinstance(call, dict):
                         continue
