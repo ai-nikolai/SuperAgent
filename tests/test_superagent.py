@@ -320,6 +320,12 @@ class HostBuilderTest(SuperAgentBase):
             hosts_mod.clear_askpass_broker()
             broker.close()
 
+    def test_ssl_context_loads_ca_certificates(self):
+        from superagent._vendor.mini_code_cli import utils as mini_utils
+        from superagent import updater
+        self.assertTrue(mini_utils._ssl_context().get_ca_certs())
+        self.assertTrue(updater._ssl_context().get_ca_certs())
+
     def test_app_icon_assets_exist(self):
         for name in ("icon.png", "icon.ico", "icon.icns"):
             path = shell_mod._icon_file(name)

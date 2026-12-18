@@ -5,6 +5,7 @@ import json
 import os
 import re
 import site
+import ssl
 import subprocess
 import sys
 import sysconfig
@@ -21,6 +22,63 @@ PACKAGE_NAME = "superagent-desktop"
 
 class UpdaterError(RuntimeError):
     """A user-facing update failure."""
+
+
+_SSL_CONTEXT = None
+
+
+def _ssl_context():
+    global _SSL_CONTEXT
+    if _SSL_CONTEXT is not None:
+        return _SSL_CONTEXT
+    context = ssl.create_default_context()
+    candidates = []
+    for env in ("SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE"):
+        value = os.environ.get(env)
+        if value:
+            candidates.append(value)
+    try:
+        import certifi
+        candidates.append(certifi.where())
+    except Exception:
+        pass
+    try:
+        paths = ssl.get_default_verify_paths()
+        candidates.extend([paths.cafile, paths.capath])
+    except Exception:
+        pass
+    candidates.extend([
+        "/etc/ssl/cert.pem",
+        "/etc/ssl/certs/ca-certificates.crt",
+        "/etc/pki/tls/certs/ca-bundle.crt",
+        "/etc/ssl/certs",
+        "/opt/homebrew/etc/openssl@3/cert.pem",
+        "/opt/homebrew/etc/ca-certificates/cert.pem",
+        "/usr/local/etc/openssl@3/cert.pem",
+        "/usr/local/etc/openssl@1.1/cert.pem",
+        "/usr/local/etc/ca-certificates/cert.pem",
+    ])
+    seen = set()
+    for candidate in candidates:
+        if not candidate:
+            continue
+        candidate = os.path.expanduser(str(candidate))
+        if candidate in seen:
+            continue
+        seen.add(candidate)
+        try:
+            if os.path.isfile(candidate):
+                context.load_verify_locations(cafile=candidate)
+            elif os.path.isdir(candidate):
+                context.load_verify_locations(capath=candidate)
+            else:
+                continue
+            if context.get_ca_certs():
+                break
+        except (OSError, ssl.SSLError):
+            continue
+    _SSL_CONTEXT = context
+    return context
 
 
 def version_tuple(value):
@@ -87,7 +145,11 @@ class Updater:
         try:
             request = urllib.request.Request(
                 self.pypi_url, headers={"Accept": "application/json"})
-            with urllib.request.urlopen(request, timeout=8) as response:
+            with urllib.request.urlopen(
+                    request, timeout=8,
+                    context=(_ssl_context()
+                             if str(self.pypi_url).lower().startswith("https://")
+                             else None)) as response:
                 payload = json.loads(response.read().decode("utf-8"))
             latest = str((payload.get("info") or {}).get("version") or "")
             if not latest:

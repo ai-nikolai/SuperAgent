@@ -111,7 +111,7 @@ It downloads the matching single-file build from GitHub Releases into
 
 ```bash
 # install a specific release
-curl -fsSL https://nikolairozanov.com/install.sh | sh -s -- --version 0.1.21
+curl -fsSL https://nikolairozanov.com/install.sh | sh -s -- --version 0.1.22
 # install somewhere else
 curl -fsSL https://nikolairozanov.com/install.sh | sh -s -- --dir "$HOME/bin"
 ```
