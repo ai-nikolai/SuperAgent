@@ -1,15 +1,14 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#3b1511"/>
-      <stop offset="1" stop-color="#1a0c0a"/>
+      <stop offset="0" stop-color="#e04a2c"/>
+      <stop offset="1" stop-color="#ad251a"/>
     </linearGradient>
     <linearGradient id="moon" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#ffd29a"/>
-      <stop offset="1" stop-color="#e8704f"/>
+      <stop offset="0" stop-color="#ffea8e"/>
+      <stop offset="1" stop-color="#ffc844"/>
     </linearGradient>
   </defs>
   <rect width="64" height="64" rx="14" fill="url(#bg)"/>
   <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" transform="translate(3.2 3.2) scale(2.4)" fill="url(#moon)"/>
-  <circle cx="47" cy="19" r="2" fill="#ffe3bd" opacity=".9"/>
 </svg>

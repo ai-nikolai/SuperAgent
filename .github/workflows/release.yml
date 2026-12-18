@@ -81,6 +81,16 @@ jobs:
           path: dist/${{ steps.meta.outputs.asset }}
           if-no-files-found: error
 
+      - name: Package desktop app bundle
+        run: python scripts/package_desktop.py
+
+      - name: Upload desktop app bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-${{ steps.meta.outputs.asset }}
+          path: dist/desktop/*
+          if-no-files-found: error
+
   publish:
     needs: build-app
     runs-on: ubuntu-latest

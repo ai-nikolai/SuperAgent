@@ -21,6 +21,8 @@ def _mix(a, b, t):
 
 
 def _inside_rounded_rect(x, y, radius):
+    if x < 0 or x > 1 or y < 0 or y > 1:
+        return False
     inner = 0.5 - radius
     dx = abs(x - 0.5) - inner
     dy = abs(y - 0.5) - inner
@@ -28,26 +30,23 @@ def _inside_rounded_rect(x, y, radius):
         return True
     if dx > 0 and dy > 0:
         return dx * dx + dy * dy <= radius * radius
-    return False
+    return True
 
 
 def _pixel(x, y):
     if not _inside_rounded_rect(x, y, 0.22):
         return None
-    # Warm dark-red / solar background gradient.
+    # Full solar-red background (light warm red to deep solar red).
     bg_t = _clamp((x * 0.55 + y * 0.45))
-    color = _mix((0.235, 0.082, 0.067), (0.102, 0.047, 0.039), bg_t)
-    # Crescent: outer disk minus an offset cutout circle.
+    color = _mix((0.88, 0.288, 0.172), (0.678, 0.145, 0.102), bg_t)
+    # Crescent: outer disk minus an offset cutout circle (solar yellow).
     ox, oy, orad = 0.485, 0.515, 0.305
     cx, cy, crad = 0.59, 0.435, 0.265
     in_outer = (x - ox) ** 2 + (y - oy) ** 2 <= orad * orad
     in_cut = (x - cx) ** 2 + (y - cy) ** 2 <= crad * crad
     if in_outer and not in_cut:
         moon_t = _clamp((x * 0.6 + y * 0.4))
-        color = _mix((1.0, 0.824, 0.604), (0.91, 0.439, 0.31), moon_t)
-    # Small solar spark beside the crescent.
-    if (x - 0.735) ** 2 + (y - 0.285) ** 2 <= 0.026 ** 2:
-        color = (1.0, 0.89, 0.74)
+        color = _mix((1.0, 0.919, 0.557), (1.0, 0.784, 0.267), moon_t)
     return color
 
 

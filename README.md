@@ -111,7 +111,7 @@ It downloads the matching single-file build from GitHub Releases into
 
 ```bash
 # install a specific release
-curl -fsSL https://nikolairozanov.com/install.sh | sh -s -- --version 0.1.20
+curl -fsSL https://nikolairozanov.com/install.sh | sh -s -- --version 0.1.21
 # install somewhere else
 curl -fsSL https://nikolairozanov.com/install.sh | sh -s -- --dir "$HOME/bin"
 ```
@@ -125,6 +125,18 @@ irm https://nikolairozanov.com/install.ps1 | iex
 The scripts are also mirrored at the repository root (`install.sh`,
 `install.ps1`), and releases are built for Linux x86_64, macOS arm64, macOS
 x86_64 and Windows x64 by `.github/workflows/release.yml`.
+
+Desktop app bundles (with the crescent app icon) are attached to every GitHub
+release at https://github.com/ai-nikolai/SuperAgent/releases/latest:
+
+- **macOS** — `SuperAgent-macos-arm64.dmg` / `SuperAgent-macos-x86_64.dmg`
+  (or the matching `.zip`); open the DMG and drag **SuperAgent.app** to
+  Applications.
+- **Linux** — `SuperAgent-linux-x86_64.tar.gz` (extract and run
+  `./install-desktop.sh` to add the app menu entry + icon) or
+  `SuperAgent-linux-x86_64.deb`.
+- **Windows** — `SuperAgent-windows-x64.zip`; unzip and run
+  `SuperAgent.exe` (icon embedded in the executable).
 
 ## Install from PyPI
 
@@ -182,6 +194,7 @@ mini-code runtime, and — on macOS — the prebuilt WKWebView window shell):
 ```bash
 python -m pip install -e ".[build]"
 python scripts/build_app.py
+python scripts/package_desktop.py   # optional desktop bundle in dist/desktop/
 ./dist/superagent --version
 ```
 
