@@ -3,7 +3,7 @@
 #
 # Usage:
 #   curl -fsSL https://nikolairozanov.com/install.sh | sh
-#   curl -fsSL https://nikolairozanov.com/install.sh | sh -s -- --version 0.1.22
+#   curl -fsSL https://nikolairozanov.com/install.sh | sh -s -- --version 0.1.23
 #
 # Environment variables:
 #   SUPERAGENT_VERSION      release version without the leading "v" (default: latest)

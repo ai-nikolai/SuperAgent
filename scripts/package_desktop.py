@@ -174,10 +174,15 @@ def package_macos(binary, out_dir, version, make_dmg=True,
         identity = _find_signing_identity(sign_identity)
         notary_args = _notarization_args() if notarize else None
         if identity and shutil.which("codesign"):
-            result = subprocess.run(
-                ["codesign", "--force", "--deep", "--options", "runtime",
-                 "--timestamp", "--sign", identity, str(app)],
-                capture_output=True, text=True)
+            entitlements = ROOT / "scripts" / "entitlements.plist"
+            sign_cmd = [
+                "codesign", "--force", "--deep", "--options", "runtime",
+                "--timestamp", "--sign", identity,
+            ]
+            if entitlements.is_file():
+                sign_cmd += ["--entitlements", str(entitlements)]
+            sign_cmd.append(str(app))
+            result = subprocess.run(sign_cmd, capture_output=True, text=True)
             if result.returncode != 0:
                 raise RuntimeError(
                     "codesign failed:\n" + (result.stderr or result.stdout))
