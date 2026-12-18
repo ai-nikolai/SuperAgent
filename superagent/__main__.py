@@ -50,7 +50,7 @@ def _run_mini_code_worker(argv):
     itself.  Local sessions therefore spawn ``<superagent> --mini-code-worker
     ...``, which delegates to the bundled mini-code runtime in-process.
     """
-    from ._vendor.mini_code_cli import agent_loop
+    from mini_code_cli import agent_loop
     sys.argv = ["mini-code"] + list(argv)
     result = agent_loop.main()
     return int(result) if isinstance(result, int) else 0

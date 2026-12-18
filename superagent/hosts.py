@@ -23,6 +23,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -267,29 +268,32 @@ def pick_local_python(host=None):
     return sys.executable
 
 
-def bundled_mini_code_source():
-    """Return the bundled mini-code checkout shipped inside SuperAgent."""
-    roots = [os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                          "_vendor")]
-    meipass = getattr(sys, "_MEIPASS", None)
-    if meipass:
-        roots.extend([
-            os.path.join(meipass, "superagent", "_vendor"),
-            os.path.join(meipass, "_vendor"),
-        ])
-    for candidate in roots:
-        if os.path.isdir(os.path.join(candidate, "mini_code_cli")):
-            return candidate
+def installed_mini_code_source():
+    """Return the parent directory of the installed mini-code package.
+
+    SuperAgent depends on the pinned ``mini-code-cli`` distribution, so the
+    package is importable (or bundled by PyInstaller) in every install.
+    """
+    try:
+        import mini_code_cli
+        package = os.path.dirname(os.path.abspath(mini_code_cli.__file__))
+    except Exception:
+        return None
+    if os.path.isfile(os.path.join(package, "protocol.py")):
+        return os.path.dirname(package)
     return None
 
 
-def resolve_local_source(host=None, config=None):
-    """Return a mini-code checkout path when one is available locally.
+# Backwards-compatible name used by older callers/tests.
+bundled_mini_code_source = installed_mini_code_source
 
-    Explicit checkouts and the development sibling layout are preferred; an
-    installed SuperAgent wheel falls back to the vendored runtime copy so a
-    plain `pip install superagent-desktop` can start local sessions without a
-    separate mini-code installation.
+
+def resolve_local_source(host=None, config=None):
+    """Return a mini-code source directory when one is available locally.
+
+    Explicit checkouts and the development sibling layout are preferred so a
+    local checkout can be used during mini-code development; otherwise the
+    installed pinned distribution is used.
     """
     candidates = []
     if host and host.get("mini_code_source"):
@@ -306,11 +310,11 @@ def resolve_local_source(host=None, config=None):
         path = expand_local_path(candidate)
         package = os.path.join(path, "mini_code_cli")
         # SuperAgent requires the headless protocol runtime; an older checkout
-        # without mini_code_cli/protocol.py must not shadow the bundled one.
+        # without mini_code_cli/protocol.py must not shadow the installed one.
         if (os.path.isdir(package)
                 and os.path.isfile(os.path.join(package, "protocol.py"))):
             return path
-    return bundled_mini_code_source()
+    return installed_mini_code_source()
 
 
 def resolve_local_invocation(host, config=None):
@@ -327,9 +331,13 @@ def resolve_local_invocation(host, config=None):
         return [sys.executable, "--mini-code-worker"], env
     source = resolve_local_source(host, config)
     if source:
-        env["PYTHONPATH"] = source + (
-            os.pathsep + os.environ["PYTHONPATH"]
-            if os.environ.get("PYTHONPATH") else "")
+        # Explicit checkouts need PYTHONPATH; an installed distribution works
+        # with a plain module invocation.
+        installed = installed_mini_code_source()
+        if installed is None or os.path.realpath(source) != os.path.realpath(installed):
+            env["PYTHONPATH"] = source + (
+                os.pathsep + os.environ["PYTHONPATH"]
+                if os.environ.get("PYTHONPATH") else "")
         return [python, "-m", "mini_code_cli"], env
     found = shutil.which("mini-code")
     if found:
@@ -885,7 +893,10 @@ def export_host_session(host, config, session_id, local_workdir, timeout=120):
             f"could not read remote session archive: {detail or result.returncode}")
     if not result.stdout:
         raise HostError("remote session archive was empty")
-    local_root = os.path.expanduser("~/.cache/mini/sessions")
+    cache_root = os.path.expanduser("~/.cache/mini/sessions")
+    safe_host = re.sub(r"[^A-Za-z0-9._-]+", "-",
+                       str(host.get("id") or "host")).strip("-") or "host"
+    local_root = os.path.join(cache_root, "hosts", safe_host)
     os.makedirs(local_root, exist_ok=True)
     target = os.path.join(local_root, session_id)
     temp_root = tempfile.mkdtemp(prefix=f".export-{session_id}-", dir=local_root)
@@ -896,8 +907,11 @@ def export_host_session(host, config, session_id, local_workdir, timeout=120):
             raise HostError("remote session archive had no session folder")
         if not os.path.isfile(os.path.join(session_dir, "summary_history.json")):
             raise HostError("remote session is missing summary_history.json")
-        workdir = os.path.abspath(os.path.expanduser(
-            str(local_workdir or "").strip() or "~"))
+        provided_workdir = str(local_workdir or "").strip()
+        if provided_workdir:
+            workdir = os.path.abspath(os.path.expanduser(provided_workdir))
+        else:
+            workdir = os.path.join(local_root, "workspaces", session_id)
         info_path = os.path.join(session_dir, "session_info.json")
         info = {}
         try:
@@ -934,11 +948,16 @@ def export_host_session(host, config, session_id, local_workdir, timeout=120):
         elif os.path.exists(target):
             os.unlink(target)
         os.replace(session_dir, target)
+        try:
+            os.makedirs(workdir, exist_ok=True)
+        except OSError as exc:
+            raise HostError(f"could not create local working directory: {exc}") from exc
         return {
             "ok": True,
             "id": session_id,
             "host_id": "local",
             "source_host_id": host.get("id"),
+            "local_root": local_root,
             "path": target,
             "workdir": workdir,
             "title": row.get("title") or "",
@@ -959,7 +978,7 @@ def build_mini_code_zipapp(source_root):
     package = os.path.join(source_root, "mini_code_cli")
     if not os.path.isdir(package):
         raise HostError(
-            f"mini-code source checkout not found at {source_root} "
+            f"mini-code source package not found at {source_root} "
             "(set mini_code_source on the host or MINI_CODE_PATH)")
     import zipapp
     with tempfile.TemporaryDirectory(prefix="superagent-zipapp-") as tmp:

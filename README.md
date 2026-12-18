@@ -30,8 +30,8 @@ fast web UI served from your own machine and shown in a native window.
 | --- | --- |
 | ![Full session settings menu with strategies and options](https://raw.githubusercontent.com/ai-nikolai/SuperAgent/main/docs/screenshots/session-settings-dark.jpg) | ![Global model providers configuration](https://raw.githubusercontent.com/ai-nikolai/SuperAgent/main/docs/screenshots/model-providers-dark.jpg) |
 
-- **Zero required Python dependencies** — stdlib HTTP/SSE server + vanilla
-  HTML/CSS/JS UI, with a bundled compatible mini-code runtime fallback so
+- **Minimal Python dependencies** — stdlib HTTP/SSE server + vanilla
+  HTML/CSS/JS UI, plus a pinned `mini-code-cli` runtime installed from PyPI so
   `pip install superagent-desktop` works without a separate mini-code install.
 - **Native window, not a browser tab** — on macOS SuperAgent compiles a tiny
   cached `WKWebView` shell with the system Swift toolchain; `pywebview` and a
@@ -84,15 +84,15 @@ fast web UI served from your own machine and shown in a native window.
 
 - Python **3.10+**.
 - mini-code (`mini-code-cli`) for local or remote sessions.
-  - SuperAgent ships a vendored compatible mini-code runtime
-    (`superagent/_vendor/mini_code_cli`) used automatically as a fallback, so
-    a plain install can start local sessions immediately.
+  - SuperAgent pins the released `mini-code-cli` version in `pyproject.toml`
+    and installs it as a normal dependency; local sessions use that package.
   - If you keep this repository next to `mini-code-cli/`, SuperAgent detects
-    the sibling checkout automatically; you can also point it at a checkout
-    with `MINI_CODE_PATH=/path/to/mini-code-cli` or a host's `mini_code_source`.
+    the sibling checkout automatically for development; you can also point it
+    at a checkout with `MINI_CODE_PATH=/path/to/mini-code-cli` or a host's
+    `mini_code_source`.
   - SSH hosts still need mini-code installed remotely, or uploaded via the
     **Install mini-code** button (which builds a zipapp from the local checkout
-    or the bundled runtime).
+    or the installed pinned package).
 - macOS: Xcode Command Line Tools (for `swiftc`) to build the native window. If
   `swiftc` is unavailable, SuperAgent falls back to `pywebview` (optional
   extra), a Chromium `--app` window, or the default browser.
@@ -214,7 +214,7 @@ superagent --version
 
 ## Single-file app build
 
-Build a self-contained executable (bundles Python, the web UI, the vendored
+Build a self-contained executable (bundles Python, the web UI, the pinned
 mini-code runtime, and — on macOS — the prebuilt WKWebView window shell):
 
 ```bash
@@ -258,9 +258,10 @@ on every push, pull request and manual dispatch:
 3. Chat. Tool calls appear as collapsible cards with parameters and results;
    edit/write calls show a diff-style preview. When a permission is needed,
    a card appears above the composer with **Allow / Always allow / Deny** (and
-   choices/inputs for other prompts). **Always allow** turns on Sudo mode and
-   turns off Ask permission for that session immediately, so later calls are
-   not prompted (destructive DENY-tier commands are still refused).
+   choices/inputs for other prompts). **Always allow <tool> this session**
+   approves only that tool for the rest of the session (never persisted and
+   never a blanket Sudo/Ask-permission change); destructive DENY-tier commands
+   are still refused.
 4. Use the **Context** drawer for the plan/goal, todo list, background tasks,
    token usage and context-window occupancy. Use the three sidebar footer
    buttons — **Hosts**, **Providers** and **Session settings** — to manage SSH
@@ -348,7 +349,7 @@ superagent/
   shell.py       native window launchers (macOS WKWebView Swift shell,
                  pywebview, Chromium --app, browser fallback)
   updater.py     PyPI version check + pip self-update + relaunch hook
-  _vendor/       vendored mini-code runtime fallback (+ README)
+  _vendor/       generated platform assets (build-time WKWebView shell)
   web/           index.html, styles.css, app.js (vanilla ES module)
 scripts/
   build_app.py   PyInstaller single-file app build + smoke tests
@@ -384,10 +385,10 @@ python3.12 -m unittest discover -s tests -v
 The test suite covers the HTTP API/SSE/auth, streaming chat flow, permissions,
 cancel + auto-reconnect, full session settings, global model providers, update
 checking/install/relaunch scheduling, external tool providers (via mini-code's
-tests), zipapp building, the bundled mini-code runtime, and a simulated SSH
+tests), zipapp building, the installed mini-code runtime, and a simulated SSH
 host (a fake `ssh` binary executing the remote command) including remote
-installation, probing, sessions and reconnect. It runs against the bundled
-runtime when no sibling `mini-code-cli` checkout is present.
+installation, probing, sessions and reconnect. It runs against the installed
+pinned `mini-code-cli` distribution when no sibling checkout is present.
 
 ## License
 

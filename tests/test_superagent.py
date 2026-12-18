@@ -321,7 +321,7 @@ class HostBuilderTest(SuperAgentBase):
             broker.close()
 
     def test_ssl_context_loads_ca_certificates(self):
-        from superagent._vendor.mini_code_cli import utils as mini_utils
+        from mini_code_cli import utils as mini_utils
         from superagent import updater
         self.assertTrue(mini_utils._ssl_context().get_ca_certs())
         self.assertTrue(updater._ssl_context().get_ca_certs())
@@ -364,8 +364,8 @@ class HostBuilderTest(SuperAgentBase):
                           if h["kind"] == "ssh"],
                          ["a@example.com", "b@example.com"])
 
-    def test_bundled_mini_code_runtime_supports_protocol(self):
-        bundled = hosts_mod.bundled_mini_code_source()
+    def test_installed_mini_code_runtime_supports_protocol(self):
+        bundled = hosts_mod.installed_mini_code_source()
         self.assertIsNotNone(bundled)
         self.assertTrue(os.path.isdir(
             os.path.join(bundled, "mini_code_cli")))
@@ -458,6 +458,10 @@ class ChatFlowTest(SuperAgentBase):
         self.assertIn("plan-verify2", by_name["plan-strategy"]["choices"])
         self.assertIn("predict-files",
                       by_name["compaction-strategy"]["choices"])
+        self.assertTrue(by_name["plan-strategy"]["label"])
+        self.assertTrue(by_name["plan-strategy"]["help"])
+        self.assertIn("plan-verify2",
+                      by_name["plan-strategy"]["choice_help"])
         result = chat.set_settings({
             "verbose": "on",
             "compaction-strategy": "predict-files",
@@ -891,12 +895,26 @@ class FakeSshTest(SuperAgentBase):
             old_home = os.environ.get("HOME")
             os.environ["HOME"] = local_home
             try:
+                default_export = self.manager.export_session_to_local(
+                    "remote", snapshot["mini_session_id"], "")
+                self.assertTrue(default_export["ok"])
+                host_root = os.path.join(
+                    local_home, ".cache", "mini", "sessions", "hosts",
+                    "remote")
+                self.assertEqual(
+                    os.path.realpath(default_export["path"]),
+                    os.path.realpath(os.path.join(
+                        host_root, snapshot["mini_session_id"])))
+                default_workdir = os.path.join(
+                    host_root, "workspaces", snapshot["mini_session_id"])
+                self.assertEqual(
+                    os.path.realpath(default_export["workdir"]),
+                    os.path.realpath(default_workdir))
+                self.assertTrue(os.path.isdir(default_workdir))
                 exported = self.manager.export_session_to_local(
                     "remote", snapshot["mini_session_id"], local_project)
                 self.assertTrue(exported["ok"])
-                local_dir = os.path.join(
-                    local_home, ".cache", "mini", "sessions",
-                    snapshot["mini_session_id"])
+                local_dir = os.path.join(host_root, snapshot["mini_session_id"])
                 self.assertTrue(os.path.isdir(local_dir))
                 with open(os.path.join(local_dir, "session_info.json"),
                           "r", encoding="utf-8") as handle:

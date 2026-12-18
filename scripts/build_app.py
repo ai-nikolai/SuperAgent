@@ -6,7 +6,7 @@ Usage:
     python scripts/build_app.py
 
 Output: ``dist/superagent`` (``dist/superagent.exe`` on Windows). The bundled
-executable contains the Python runtime, the SuperAgent web UI, the vendored
+executable contains the Python runtime, the SuperAgent web UI, the pinned
 mini-code runtime, and (on macOS, when ``swiftc`` is available) the prebuilt
 WKWebView window shell, so it can be run directly without Python or pip.
 """
@@ -48,8 +48,6 @@ def main(argv=None):
     staging = Path(tempfile.mkdtemp(prefix="superagent-build-"))
     add_data = [
         (ROOT / "superagent" / "web", "superagent/web"),
-        (ROOT / "superagent" / "_vendor" / "mini_code_cli",
-         "superagent/_vendor/mini_code_cli"),
         (ROOT / "LICENSE", "."),
     ]
     add_binary = []
@@ -76,8 +74,8 @@ def main(argv=None):
             "--workpath", str(build_dir),
             "--specpath", str(spec_dir),
             "--paths", str(ROOT),
-            "--collect-submodules", "superagent._vendor.mini_code_cli",
-            "--hidden-import", "superagent._vendor.mini_code_cli.agent_loop",
+            "--collect-all", "mini_code_cli",
+            "--hidden-import", "mini_code_cli.agent_loop",
         ]
         icon = None
         if sys.platform == "darwin":

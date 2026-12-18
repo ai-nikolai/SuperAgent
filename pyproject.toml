@@ -1,10 +1,12 @@
 [project]
 name = "superagent-desktop"
-version = "0.1.23"
-description = "SuperAgent - a minimal local desktop app for mini-code (local and SSH hosts, bundled runtime fallback)"
+version = "0.1.24"
+description = "SuperAgent - a minimal local desktop app for mini-code (local and SSH hosts)"
 readme = "README.md"
 requires-python = ">=3.10"
-dependencies = []
+dependencies = [
+    "mini-code-cli==0.3.1.0",
+]
 license = "AGPL-3.0-only"
 license-files = ["LICENSE"]
 authors = [
@@ -40,12 +42,7 @@ requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
-packages = [
-    "superagent",
-    "superagent._vendor",
-    "superagent._vendor.mini_code_cli",
-    "superagent._vendor.mini_code_cli.subagents",
-]
+packages = ["superagent"]
 
 [tool.setuptools.package-data]
 superagent = ["web/*"]

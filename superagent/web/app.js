@@ -992,7 +992,7 @@ function renderPending() {
       <div class="pending-actions">
         <span class="spacer"></span>
         <button class="ghost-btn" data-respond="deny">Deny</button>
-        <button class="ghost-btn" data-respond="always" title="Turn on Sudo mode and turn off Ask permission for this session">Always allow</button>
+        <button class="ghost-btn" data-respond="always" title="Allow this tool for the rest of this session without prompting again">Always allow ${escapeHtml(req.name || "tool")} this session</button>
         <button class="primary-btn" data-respond="allow">Allow</button>
       </div>
     </div>`;
@@ -1029,9 +1029,10 @@ async function respondPending(action, card) {
   const req = (chat.pending || []).find((p) => p.id === requestId);
   if (!req) return;
   let value = null;
-  let alwaysAllowed = false;
+  let alwaysTool = "";
   if (req.kind === "permission") {
     value = action === "allow" ? true : (action === "always" ? "always" : false);
+    if (action === "always") alwaysTool = req.name || "tool";
   } else if (req.kind === "choice") {
     if (action === "exit") value = null;
     else {
@@ -1044,19 +1045,12 @@ async function respondPending(action, card) {
   }
   $$("button", card).forEach((b) => { b.disabled = true; });
   try {
-    if (req.kind === "permission" && action === "always") {
-      // mini-code applies the response "always" by turning on Sudo mode and
-      // turning off Ask permission for this session before continuing, so
-      // later calls in this turn are not prompted either.
-      if (chat.state) chat.state = { ...chat.state, permissions: "sudo" };
-      alwaysAllowed = true;
-    }
     await api.respond(chat.id, requestId, value);
     chat.pending = chat.pending.filter((p) => p.id !== requestId);
-    if (alwaysAllowed) {
-      toast("Always allowing in this session — Sudo mode on, Ask permission off", "ok");
-      renderHeader();
-      renderDrawer();
+    if (alwaysTool) {
+      // mini-code records "always" as a session-scoped, per-tool approval:
+      // only this tool is auto-allowed for the rest of the session.
+      toast(`Always allowing ${alwaysTool} for this session`, "ok");
     }
     renderPending();
     renderComposer();
@@ -1570,16 +1564,19 @@ async function openSettingsModal() {
   const renderRow = (row) => {
     const name = row.name;
     const meta = settingMeta(name);
+    const label = row.label || meta.label;
+    const rowHelp = row.help || meta.help || "";
+    const descriptions = { ...(meta.choices || {}), ...(row.choice_help || {}) };
     const value = String(row.value == null ? "" : row.value);
     const fullRow = (control, help) => `<div class="setting-row">
       <div class="setting-label">
-        <label for="set-${escapeHtml(name)}">${escapeHtml(meta.label)}</label>
+        <label for="set-${escapeHtml(name)}">${escapeHtml(label)}</label>
         <span class="setting-name">${escapeHtml(name)}${row.is_default ? " · default" : ""}</span>
       </div>
       <div class="setting-control">${control}<div class="setting-help" data-help="${escapeHtml(name)}">${escapeHtml(help)}</div></div>
     </div>`;
     if (!row.mutable) {
-      return `<div class="setting-row"><div class="setting-label"><label>${escapeHtml(meta.label)}</label><span class="setting-name">${escapeHtml(name)}</span></div><span class="immutable">${escapeHtml(value)}</span></div>`;
+      return `<div class="setting-row"><div class="setting-label"><label>${escapeHtml(label)}</label><span class="setting-name">${escapeHtml(name)}</span></div><span class="immutable">${escapeHtml(value)}</span></div>`;
     }
     if (name === "api-key") {
       const isSet = row.value && row.value !== "(not set)";
@@ -1587,15 +1584,14 @@ async function openSettingsModal() {
         <input id="set-${escapeHtml(name)}" class="input" type="password" data-setting="${escapeHtml(name)}" placeholder="${isSet ? "saved — leave blank to keep" : "not set"}" autocomplete="off">
         ${isSet ? `<button type="button" class="ghost-btn key-clear" id="settings-clear-key">Clear key</button>` : ""}
       </div>`;
-      return fullRow(control, meta.help);
+      return fullRow(control, rowHelp);
     }
     if (row.kind === "bool") {
       const control = `<input id="set-${escapeHtml(name)}" type="checkbox" data-setting="${escapeHtml(name)}" ${value === "on" ? "checked" : ""}>`;
-      return fullRow(control, meta.help);
+      return fullRow(control, rowHelp);
     }
     if (row.kind === "choice" && (row.choices || []).length) {
-      const descriptions = meta.choices || {};
-      const currentHelp = descriptions[value] || meta.help;
+      const currentHelp = descriptions[value] || rowHelp;
       const control = `<select id="set-${escapeHtml(name)}" class="input" data-setting="${escapeHtml(name)}">
         ${row.choices.map((choice) => `<option value="${escapeHtml(choice)}" ${value === String(choice) ? "selected" : ""}>${escapeHtml(choice)}</option>`).join("")}
       </select>`;
@@ -1615,10 +1611,21 @@ async function openSettingsModal() {
       if (meta.min !== undefined) attrs.push(`min="${meta.min}"`);
       if (row.kind === "float" || meta.step) attrs.push(`step="${meta.step || "any"}"`);
     }
-    return fullRow(`<input ${attrs.join(" ")}>`, meta.help);
+    return fullRow(`<input ${attrs.join(" ")}>`, rowHelp);
   };
-  $("#settings-body").innerHTML = `<div class="settings-list">${Object.keys(groups).map((group) =>
-    `<div class="settings-group"><h3>${escapeHtml(group)}</h3>${groups[group].map(renderRow).join("")}</div>`).join("")}</div>`;
+  $("#settings-body").innerHTML = `<div class="settings-list">${Object.keys(groups).map((group) => {
+    const isModelGroup = group === "Model & connection";
+    const count = groups[group].length;
+    return `<details class="settings-group" ${isModelGroup ? "" : "open"}>
+      <summary class="settings-group-summary">
+        <span class="settings-group-title">${escapeHtml(group)}</span>
+        <span class="settings-group-meta">${count}</span>
+        <span class="settings-group-chevron" aria-hidden="true">›</span>
+      </summary>
+      ${isModelGroup ? `<div class="settings-group-note">Model, URL and API key are normally managed by Model providers. Expand to override for this session.</div>` : ""}
+      <div class="settings-group-body">${groups[group].map(renderRow).join("")}</div>
+    </details>`;
+  }).join("")}</div>`;
   const clearKeyBtn = $("#settings-clear-key");
   if (clearKeyBtn) {
     clearKeyBtn.addEventListener("click", () => {
@@ -1642,7 +1649,9 @@ async function openSettingsModal() {
         const helpNode = $(`[data-help="${name}"]`, $("#settings-body"));
         if (helpNode) {
           const meta = settingMeta(name);
-          helpNode.textContent = (meta.choices && meta.choices[input.value]) || meta.help || "";
+          const row = settings.find((item) => item.name === name) || {};
+          const descriptions = { ...(meta.choices || {}), ...(row.choice_help || {}) };
+          helpNode.textContent = descriptions[input.value] || row.help || meta.help || "";
         }
         updateSave();
       });
@@ -2937,8 +2946,8 @@ async function startEmptyNewChat() {
 function openExportSessionModal(session, hostId) {
   if (!session) return;
   const host = hostById(hostId);
-  const localHost = hosts().find((item) => item.kind === "local");
-  const defaultWorkdir = (localHost && localHost.workdir) || "~";
+  const safeHost = String(hostId || "host").replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "") || "host";
+  const defaultHint = `~/.cache/mini/sessions/hosts/${safeHost}/workspaces/${session.id}`;
   const title = session.title || "(new session)";
   openModal(`${modalHead("Export session to Local", "Save a copy of this remote session into the Local host's sessions.")}
     <div class="modal-section">
@@ -2946,9 +2955,9 @@ function openExportSessionModal(session, hostId) {
       <div class="help">Source: ${escapeHtml(host ? host.name : hostId)}${host && host.ssh_target ? " (" + escapeHtml(host.ssh_target) + ")" : ""} · Session: <code>${escapeHtml(session.id)}</code></div>
     </div>
     <div class="modal-section">
-      <label class="field-label" for="export-workdir">Local working directory</label>
-      <input id="export-workdir" class="input mono" value="${escapeHtml(defaultWorkdir)}" placeholder="~/project">
-      <div class="help">The exported session keeps its transcript, history and model settings. Choose the local directory mini-code should use for tools when you resume it.</div>
+      <label class="field-label" for="export-workdir">Local working directory (optional)</label>
+      <input id="export-workdir" class="input mono" value="" placeholder="${escapeHtml(defaultHint)}">
+      <div class="help">Session files are saved under <code>~/.cache/mini/sessions/hosts/${escapeHtml(safeHost)}/${escapeHtml(session.id)}</code>. Leave blank to use the default per-host workspace above, or enter an existing local directory.</div>
     </div>
     <div id="export-error" class="form-error hidden"></div>
     <div class="modal-actions">
@@ -2965,7 +2974,7 @@ function openExportSessionModal(session, hostId) {
     btn.disabled = true;
     btn.textContent = "Exporting…";
     try {
-      const workdir = $("#export-workdir").value.trim() || "~";
+      const workdir = $("#export-workdir").value.trim();
       await api.exportSession(hostId, session.id, workdir);
       store.collapsedHosts.delete("local");
       localStorage.setItem("sa.collapsedHosts", JSON.stringify([...store.collapsedHosts]));

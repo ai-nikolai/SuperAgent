@@ -1070,11 +1070,13 @@ class Manager:
         host = self.get_host(host_id)
         if host.get("kind") != "ssh":
             raise ChatError("only remote SSH sessions can be exported to Local")
-        local_workdir = str(workdir or "").strip() or "~"
-        resolved_workdir = os.path.abspath(os.path.expanduser(local_workdir))
-        if not os.path.isdir(resolved_workdir):
-            raise ChatError(
-                f"local working directory does not exist: {resolved_workdir}")
+        local_workdir = str(workdir or "").strip()
+        resolved_workdir = ""
+        if local_workdir:
+            resolved_workdir = os.path.abspath(os.path.expanduser(local_workdir))
+            if not os.path.isdir(resolved_workdir):
+                raise ChatError(
+                    f"local working directory does not exist: {resolved_workdir}")
         with self._lock:
             local_chats = [
                 chat for chat in self.chats.values()
