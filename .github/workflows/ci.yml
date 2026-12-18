@@ -19,13 +19,16 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
 
+      - name: Install package and pinned mini-code dependency
+        run: |
+          python -m pip install --upgrade pip setuptools packaging wheel
+          python -m pip install --no-build-isolation .
+
       - name: Run test suite
         run: python -m unittest discover -s tests -p "test_*.py" -v
 
       - name: Verify installation and command
         run: |
-          python -m pip install --upgrade pip setuptools packaging wheel
-          python -m pip install --no-build-isolation .
           superagent --version
           superagent --mini-code-worker --help | grep -- "--protocol"
 
