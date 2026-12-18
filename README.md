@@ -265,7 +265,10 @@ on every push, pull request and manual dispatch:
    never a blanket Sudo/Ask-permission change); destructive DENY-tier commands
    are still refused.
 4. Use the **Context** drawer for the plan/goal, todo list, background tasks,
-   token usage and context-window occupancy. Use the three sidebar footer
+   token usage, context-window occupancy and a context breakdown by category
+   (system prompt, skill.md files, user prompts, assistant messages, tool-call
+   arguments, reasoning, overhead and tool outputs split per tool). Use the
+   three sidebar footer
    buttons — **Hosts**, **Providers** and **Session settings** — to manage SSH
    hosts, global model endpoints and mini-code's per-session settings
    (generation limits, plan strategy + strict verification + nudge options,

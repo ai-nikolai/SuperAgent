@@ -438,6 +438,10 @@ class ChatFlowTest(SuperAgentBase):
                              "Hello from SuperAgent")
             self.assertEqual(final["state"]["usage"]["total_tokens"], 9)
             self.assertEqual(final["title"], "hi")
+            breakdown = final["state"]["context"]["breakdown"]
+            self.assertGreater(breakdown["system prompt"], 0)
+            self.assertGreater(breakdown["user messages"], 0)
+            self.assertGreater(breakdown["assistant messages"], 0)
             # Streaming was requested from the model server.
             self.assertTrue(self.llm.requests[0].get("stream"))
         finally:

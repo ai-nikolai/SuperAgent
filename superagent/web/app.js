@@ -1121,6 +1121,54 @@ function renderDrawer() {
   else body.innerHTML = renderDrawerTasks(chat, state);
 }
 
+const CONTEXT_BREAKDOWN_LABELS = {
+  "system prompt": "System prompt",
+  "skill.md files": "skill.md files",
+  "user messages": "User prompts",
+  "assistant messages": "Assistant messages",
+  "tool calls": "Tool call arguments",
+  "reasoning": "Reasoning",
+  "request overhead": "Request overhead",
+  "other messages": "Other messages",
+};
+
+function contextBreakdownLabel(key) {
+  if (key.startsWith("tool output: ")) return `Tool output · ${key.slice("tool output: ".length)}`;
+  return CONTEXT_BREAKDOWN_LABELS[key] || key;
+}
+
+function renderContextBreakdown(ctx) {
+  const breakdown = ctx && ctx.breakdown && typeof ctx.breakdown === "object" ? ctx.breakdown : null;
+  if (!breakdown) return `<div class="ctx-breakdown-empty">Detailed context breakdown is unavailable. Update mini-code to see what occupies the context window.</div>`;
+  const entries = Object.entries(breakdown).filter(([, value]) => Number(value) > 0);
+  if (!entries.length) return `<div class="ctx-breakdown-empty">No transcript content in the context yet.</div>`;
+  const sum = entries.reduce((total, [, value]) => total + (Number(value) || 0), 0);
+  const total = Number(ctx.estimated_tokens || ctx.projected_tokens || sum) || sum;
+  const windowSize = Number(ctx.window || 0);
+  const renderRow = ([key, value]) => {
+    const tokens = Number(value) || 0;
+    const usedPct = total ? (tokens / total) * 100 : 0;
+    const windowPct = windowSize ? (tokens / windowSize) * 100 : 0;
+    const width = Math.min(100, Math.max(usedPct > 0 ? 1.5 : 0, windowPct));
+    const label = contextBreakdownLabel(key);
+    const tip = `${label}: ${formatNumber(tokens)} tokens (${usedPct.toFixed(1)}% of used, ${windowPct.toFixed(1)}% of window)`;
+    return `<div class="ctx-breakdown-row" title="${escapeHtml(tip)}">
+      <div class="ctx-breakdown-label">${escapeHtml(label)}</div>
+      <div class="ctx-breakdown-bar"><div style="width:${width}%"></div></div>
+      <div class="ctx-breakdown-value">${formatNumber(tokens)}<span>${usedPct.toFixed(1)}%</span></div>
+    </div>`;
+  };
+  const fixed = entries.filter(([key]) => !key.startsWith("tool output: "));
+  const tools = entries
+    .filter(([key]) => key.startsWith("tool output: "))
+    .sort((a, b) => Number(b[1]) - Number(a[1]));
+  return `<div class="ctx-breakdown">
+    <div class="ctx-breakdown-head"><span>Category</span><span>Tokens · % used</span></div>
+    ${fixed.map(renderRow).join("")}
+    ${tools.length ? `<div class="ctx-breakdown-subtitle">Tool output by tool</div>${tools.map(renderRow).join("")}` : ""}
+  </div>`;
+}
+
 function renderDrawerOverview(chat, state) {
   const usage = state.usage || {};
   const ctx = state.context || {};
@@ -1178,6 +1226,10 @@ function renderDrawerOverview(chat, state) {
     <div class="dcard">
       <div class="dcard-title">Context window</div>
       ${ctxHtml}
+    </div>
+    <div class="dcard">
+      <div class="dcard-title">Context breakdown</div>
+      ${renderContextBreakdown(ctx)}
     </div>
     ${logsHtml}`;
 }
@@ -3307,6 +3359,7 @@ function bindEvents() {
   els["theme-toggle"].addEventListener("click", () => openAppearanceModal());
   els["drawer-toggle"].addEventListener("click", () => {
     if (!store.chat) return;
+    if (!store.drawerOpen) store.drawerTab = "overview";
     store.drawerOpen = !store.drawerOpen;
     updateRefreshTimer();
     renderDrawer();

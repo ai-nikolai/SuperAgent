@@ -601,6 +601,28 @@ button { cursor: pointer; }
 .ctx-bar.warn > div { background: var(--warn); }
 .ctx-bar.danger > div { background: var(--danger); }
 .ctx-caption { font-size: 11px; color: var(--muted); margin-top: 5px; font-family: var(--font-mono); }
+.ctx-breakdown { display: flex; flex-direction: column; gap: 6px; }
+.ctx-breakdown-head {
+  display: flex; justify-content: space-between; gap: 8px;
+  font-size: 9.5px; font-weight: 650; letter-spacing: 0.06em; text-transform: uppercase; color: var(--faint);
+}
+.ctx-breakdown-row {
+  display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(46px, 1fr) auto;
+  gap: 8px; align-items: center; font-size: 11.8px;
+}
+.ctx-breakdown-label { color: var(--text-soft); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ctx-breakdown-bar { height: 6px; border-radius: 4px; background: var(--border); overflow: hidden; }
+.ctx-breakdown-bar > div { height: 100%; border-radius: 4px; background: var(--accent); }
+.ctx-breakdown-value {
+  font-family: var(--font-mono); font-size: 10.5px; color: var(--muted);
+  text-align: right; min-width: 70px; white-space: nowrap;
+}
+.ctx-breakdown-value span { color: var(--faint); margin-left: 5px; }
+.ctx-breakdown-subtitle {
+  font-size: 9.5px; font-weight: 650; letter-spacing: 0.06em; text-transform: uppercase;
+  color: var(--faint); margin-top: 3px; padding-top: 6px; border-top: 1px solid var(--border);
+}
+.ctx-breakdown-empty { color: var(--faint); font-size: 11.5px; line-height: 1.45; }
 .plan-content { font-size: 12.7px; color: var(--text-soft); overflow-wrap: anywhere; }
 .plan-content h1, .plan-content h2, .plan-content h3 { font-size: 13.5px; margin: 10px 0 5px; }
 .plan-content p { margin: 0 0 7px; }
