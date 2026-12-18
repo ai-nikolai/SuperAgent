@@ -833,7 +833,11 @@ class FakeSshTest(SuperAgentBase):
         host = self.manager.upsert_host({
             "id": "remote", "kind": "ssh", "name": "Remote",
             "ssh_target": "fakehost", "workdir": "~/project",
-            "python": sys.executable, "mini_code_source": source,
+            # Do not point the fake remote at this interpreter: the package
+            # under test is installed into it, while the simulated remote
+            # starts without mini-code and must probe as unavailable until
+            # the zipapp is uploaded.
+            "python": "", "mini_code_source": source,
         })
         full_host = self.manager.get_host("remote")
         # Before installing there is no mini-code on the simulated remote.
