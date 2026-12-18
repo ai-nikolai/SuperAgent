@@ -335,7 +335,7 @@ function cacheEls() {
     "chat-title", "chat-meta", "context-meter", "context-fill",
     "context-percent", "drawer-toggle",
     "update-btn", "update-btn-text", "theme-toggle", "transport-banner",
-    "transcript", "composer", "composer-input", "composer-status",
+    "transcript", "workings-line", "composer", "composer-input", "composer-status",
     "composer-provider-select", "composer-provider-refresh",
     "queue-btn", "stop-btn", "send-btn",
     "pending-host", "drawer", "drawer-tabs", "drawer-refresh", "drawer-close",
@@ -937,10 +937,17 @@ function entryTimeHtml(entry) {
   return `<time class="entry-time" datetime="${Number.isNaN(raw.getTime()) ? "" : raw.toISOString()}" title="${escapeHtml(title)}">${escapeHtml(label)}</time>`;
 }
 
-function renderEntry(entry) {
+function chatDisplayMode(chat) {
+  const state = (chat && chat.state) || {};
+  if (["normal", "verbose", "collapsed"].includes(state.display_mode)) return state.display_mode;
+  return state.verbose ? "verbose" : "normal";
+}
+
+function renderEntry(entry, displayMode = "normal") {
   if (!entry) return "";
+  const collapsed = displayMode === "collapsed";
   if (entry.type === "message") {
-    const reasoning = entry.reasoning
+    const reasoning = entry.reasoning && !collapsed
       ? `<details class="reasoning-details"><summary>Reasoning</summary><div class="reasoning-body">${escapeHtml(entry.reasoning)}</div></details>`
       : "";
     const when = entryTimeHtml(entry);
@@ -957,14 +964,16 @@ function renderEntry(entry) {
       <div class="message-body md">${renderMarkdown(entry.content || "")}</div>
     </div>`;
   }
-  if (entry.type === "tool") return renderToolCard(entry);
+  if (entry.type === "tool") return collapsed ? "" : renderToolCard(entry);
   if (entry.type === "notice") {
+    if (collapsed && !["warn", "error"].includes(entry.level || "info")) return "";
     const icon = { warn: "!", error: "✕", ok: "✓", info: "•" }[entry.level] || "•";
     return `<div class="entry entry-notice ${escapeHtml(entry.level || "info")}">
       <span class="notice-icon">${icon}</span><span class="notice-text">${escapeHtml(entry.message || "")}</span>
     </div>`;
   }
   if (entry.type === "panel") {
+    if (collapsed) return "";
     const lines = (entry.lines || []).join("\n");
     return `<div class="entry entry-panel">
       ${entry.title ? `<div class="panel-title">${escapeHtml(entry.title)}</div>` : ""}
@@ -985,10 +994,11 @@ function renderTranscript({ forceScroll = false } = {}) {
     return;
   }
   const entries = chat.transcript || [];
+  const displayMode = chatDisplayMode(chat);
   if (!entries.length) {
     t.innerHTML = chatEmptyHtml(chat);
   } else {
-    t.innerHTML = entries.map(renderEntry).join("");
+    t.innerHTML = entries.map((entry) => renderEntry(entry, displayMode)).join("");
   }
   updateStreamingDom();
   if (wasStick) {
@@ -999,10 +1009,51 @@ function renderTranscript({ forceScroll = false } = {}) {
   }
 }
 
+function collapsedWorkingText(chat) {
+  if (!chat || !chat.busy) return "";
+  const status = chat.status || {};
+  const tools = (chat.transcript || []).filter((entry) => entry.type === "tool");
+  const lastTool = tools.length ? tools[tools.length - 1] : null;
+  if (status.active && status.kind === "tool_call") {
+    const name = (lastTool && lastTool.name) || status.tool || "tool";
+    const summary = lastTool ? toolSummary(lastTool) : "";
+    return `⚒ ${name}${summary ? ` · ${summary}` : ""}`;
+  }
+  if (status.active) {
+    const label = status.message || "Working";
+    return `${label}${status.tool ? `: ${status.tool}` : ""}…`;
+  }
+  if (lastTool && lastTool.status === "running") {
+    const summary = toolSummary(lastTool);
+    return `⚒ ${lastTool.name || "tool"}${summary ? ` · ${summary}` : ""}`;
+  }
+  return "Working…";
+}
+
+function renderWorkingsLine() {
+  const line = els["workings-line"];
+  if (!line) return;
+  const chat = store.chat;
+  if (!chat || store.showHome || chatDisplayMode(chat) !== "collapsed") {
+    line.classList.add("hidden");
+    line.textContent = "";
+    return;
+  }
+  const streamingText = (chat.streaming && (chat.streaming.content || chat.streaming.reasoning)) || "";
+  const text = streamingText ? "" : collapsedWorkingText(chat);
+  if (!text) {
+    line.classList.add("hidden");
+    line.textContent = "";
+    return;
+  }
+  line.textContent = text;
+  line.classList.remove("hidden");
+}
+
 function updateStreamingDom() {
   const t = els["transcript"];
   const chat = store.chat;
-  if (!t || !chat) return;
+  if (!t || !chat) { renderWorkingsLine(); return; }
   const content = (chat.streaming && chat.streaming.content) || "";
   const reasoning = (chat.streaming && chat.streaming.reasoning) || "";
   const status = chat.status || {};
@@ -1012,6 +1063,7 @@ function updateStreamingDom() {
   const hasContent = !!(content || reasoning);
   if (!hasContent && !thinking) {
     if (node) node.remove();
+    renderWorkingsLine();
     return;
   }
   const wasStick = store.stickBottom;
@@ -1050,6 +1102,7 @@ function updateStreamingDom() {
     activity.classList.add("hidden");
   }
   if (wasStick) t.scrollTop = t.scrollHeight;
+  renderWorkingsLine();
 }
 
 // ---------------------------------------------------------------------------
@@ -1651,7 +1704,15 @@ const SETTING_META = {
   "background": { label: "Background tasks", help: "Allow long-running shell commands and sub-agents via the background tool." },
   "tool-timeout": { label: "Tool timeout (seconds)", help: "Wall-clock limit for a single tool call.", numeric: true, min: 0 },
   "llm-timeout": { label: "LLM timeout (seconds)", help: "HTTP timeout for model server requests.", numeric: true, min: 0 },
-  "verbose": { label: "Verbose output", help: "Show full tool parameters/results and informational notes." },
+  "display-mode": {
+    label: "Display mode",
+    help: "How much of the agent's working is shown.",
+    choices: {
+      normal: "Show user/assistant turns plus compact tool summaries, warnings and errors.",
+      verbose: "Show full tool parameters/results, informational notes and token usage.",
+      collapsed: "Show one live workings line that overwrites itself as work proceeds, then only the text output.",
+    },
+  },
   "runtime-strategy": {
     label: "Recovery strategy",
     help: "How the loop reacts when a tool call fails repeatedly.",
@@ -1827,6 +1888,7 @@ async function openSettingsModal() {
       if (composerSelect) composerSelect.dataset.sig = "";
       renderComposerProvider();
       renderHeader();
+      renderTranscript();
       renderDrawer();
       if (store.showHome) renderHome();
       closeModal();

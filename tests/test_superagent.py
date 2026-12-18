@@ -457,7 +457,7 @@ class ChatFlowTest(SuperAgentBase):
                 "strict-verify", "allow-nudge", "nudge-limit",
                 "compaction-strategy", "enable-shell", "enable-subagents",
                 "enable-skills", "sudo", "ask-permission", "background",
-                "tool-timeout", "llm-timeout", "verbose",
+                "tool-timeout", "llm-timeout", "display-mode",
                 "runtime-strategy", "dynamic-todo-tracking", "auto-mode",
                 "scratchpad"):
             self.assertIn(required, by_name)
@@ -468,8 +468,12 @@ class ChatFlowTest(SuperAgentBase):
         self.assertTrue(by_name["plan-strategy"]["help"])
         self.assertIn("plan-verify2",
                       by_name["plan-strategy"]["choice_help"])
+        self.assertEqual(by_name["display-mode"]["group"], "Display")
+        self.assertEqual(settings[-1]["name"], "display-mode")
+        self.assertEqual(by_name["display-mode"]["choices"],
+                         ["normal", "verbose", "collapsed"])
         result = chat.set_settings({
-            "verbose": "on",
+            "display-mode": "collapsed",
             "compaction-strategy": "predict-files",
             "plan-strategy": "open-plan",
             "runtime-strategy": "prompt-change-plan",
@@ -483,6 +487,8 @@ class ChatFlowTest(SuperAgentBase):
         self.assertEqual(by_name["runtime-strategy"]["value"],
                          "prompt-change-plan")
         self.assertEqual(by_name["max-context-tokens"]["value"], "50000")
+        self.assertEqual(by_name["display-mode"]["value"], "collapsed")
+        self.assertEqual(result["state"]["display_mode"], "collapsed")
         # Session listing includes workdir metadata for restoring.
         sessions = manager.list_sessions("local", self.tmp)
         found = [s for s in sessions

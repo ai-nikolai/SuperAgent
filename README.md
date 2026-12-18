@@ -80,6 +80,10 @@ fast web UI served from your own machine and shown in a native window.
 - **Transcript polish** — user and assistant messages carry local timestamps
   and render markdown (headings, lists, tables, task lists, links, code blocks,
   blockquotes); streaming assistant text also renders markdown live.
+- **Display modes** — session settings (Display group last) offer `normal`,
+  `verbose`, and `collapsed`. Collapsed hides persistent tool cards and shows
+  one live workings line that overwrites itself as work proceeds, then only the
+  text output.
 - **Crescent app icon** — solar crescent icon in the favicon, UI, macOS
   Dock/WKWebView shell, Windows/Linux executable icon and single-file builds.
 - **Interactive mini-code commands** — slash commands open proper windows
