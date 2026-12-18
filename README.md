@@ -138,6 +138,32 @@ release at https://github.com/ai-nikolai/SuperAgent/releases/latest:
 - **Windows** — `SuperAgent-windows-x64.zip`; unzip and run
   `SuperAgent.exe` (icon embedded in the executable).
 
+Every release also publishes `SHA256SUMS.txt` for verifying downloads.
+
+### Code signing / verification
+
+`scripts/package_desktop.py` uses a **Developer ID Application** identity from
+the local keychain when present (or `SUPERAGENT_SIGN_IDENTITY`) and signs the
+macOS app with the hardened runtime. If notarization credentials are supplied it
+also runs `notarytool`, notarizes and staples the app/DMG. Without a Developer
+ID + notarization, macOS Gatekeeper reports the app as unverified and the first
+launch needs right-click → **Open** (or
+`xattr -dr com.apple.quarantine /Applications/SuperAgent.app`).
+
+To enable signed + notarized macOS releases in GitHub Actions, add these
+repository secrets:
+
+- `MACOS_CERTIFICATE_P12` — base64-encoded Developer ID `.p12`
+- `MACOS_CERTIFICATE_PASSWORD` — password for the `.p12`
+- `MACOS_KEYCHAIN_PASSWORD` — any temporary keychain password
+- `APPLE_ID`, `APPLE_APP_PASSWORD`, `APPLE_TEAM_ID` — or
+  `APP_STORE_CONNECT_API_KEY`, `APP_STORE_CONNECT_KEY_ID`,
+  `APP_STORE_CONNECT_ISSUER_ID` for App Store Connect API-key notarization.
+
+Windows SmartScreen verification requires an Authenticode certificate
+(`signtool`) and cannot be solved by the same Apple Developer ID; Linux
+`.tar.gz`/`.deb` artifacts can be verified with `SHA256SUMS.txt`.
+
 ## Install from PyPI
 
 The PyPI distribution is named **`superagent-desktop`** (the `superagent`

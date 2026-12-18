@@ -32,6 +32,34 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install pyinstaller
 
+      - name: Configure macOS signing (optional)
+        if: runner.os == 'macOS'
+        env:
+          MACOS_CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          MACOS_KEYCHAIN_PASSWORD: ${{ secrets.MACOS_KEYCHAIN_PASSWORD }}
+        run: |
+          set -eu
+          if [ -z "${MACOS_CERTIFICATE_P12:-}" ]; then
+            echo "No MACOS_CERTIFICATE_P12 secret; building ad-hoc signed app."
+            exit 0
+          fi
+          KEYCHAIN_PASSWORD="${MACOS_KEYCHAIN_PASSWORD:-superagent-build-keychain}"
+          python3 - <<'PY'
+          import base64, os, pathlib
+          pathlib.Path(os.environ["RUNNER_TEMP"], "cert.p12").write_bytes(
+              base64.b64decode(os.environ["MACOS_CERTIFICATE_P12"]))
+          PY
+          security create-keychain -p "$KEYCHAIN_PASSWORD" build.keychain
+          security default-keychain -s build.keychain
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" build.keychain
+          security import "$RUNNER_TEMP/cert.p12" -k build.keychain \
+            -P "$MACOS_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list \
+            -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" \
+            build.keychain
+          rm -f "$RUNNER_TEMP/cert.p12"
+
       - name: Determine asset name
         id: meta
         shell: python
@@ -82,7 +110,21 @@ jobs:
           if-no-files-found: error
 
       - name: Package desktop app bundle
-        run: python scripts/package_desktop.py
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APP_STORE_CONNECT_API_KEY: ${{ secrets.APP_STORE_CONNECT_API_KEY }}
+          APP_STORE_CONNECT_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
+          APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+        run: |
+          if [ -n "${APP_STORE_CONNECT_API_KEY:-}" ]; then
+            mkdir -p "$RUNNER_TEMP/private_keys"
+            printf '%s' "$APP_STORE_CONNECT_API_KEY" > \
+              "$RUNNER_TEMP/private_keys/AuthKey_${APP_STORE_CONNECT_KEY_ID}.p8"
+            export APP_STORE_CONNECT_API_KEY_PATH="$RUNNER_TEMP/private_keys/AuthKey_${APP_STORE_CONNECT_KEY_ID}.p8"
+          fi
+          python scripts/package_desktop.py
 
       - name: Upload desktop app bundle
         uses: actions/upload-artifact@v4
@@ -101,6 +143,21 @@ jobs:
         with:
           path: release
           merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        run: |
+          python3 - <<'PY'
+          import hashlib, pathlib
+          root = pathlib.Path("release")
+          lines = []
+          for path in sorted(root.iterdir()):
+              if not path.is_file() or path.name == "SHA256SUMS.txt":
+                  continue
+              digest = hashlib.sha256(path.read_bytes()).hexdigest()
+              lines.append(f"{digest}  {path.name}")
+          (root / "SHA256SUMS.txt").write_text("\n".join(lines) + "\n")
+          print("\n".join(lines))
+          PY
 
       - name: Publish GitHub release
         env:

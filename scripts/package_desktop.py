@@ -19,6 +19,7 @@ import argparse
 import os
 import platform
 import plistlib
+import re
 import shutil
 import subprocess
 import sys
@@ -80,6 +81,61 @@ def _tar_directory(source_dir, archive_root, out_path):
         archive.add(source_dir, arcname=archive_root)
 
 
+def _find_signing_identity(explicit=None):
+    candidate = explicit or os.environ.get("SUPERAGENT_SIGN_IDENTITY") or \
+        os.environ.get("CODESIGN_IDENTITY")
+    if candidate:
+        return candidate
+    if sys.platform != "darwin" or not shutil.which("security"):
+        return None
+    result = subprocess.run(
+        ["security", "find-identity", "-v", "-p", "codesigning"],
+        capture_output=True, text=True)
+    for line in result.stdout.splitlines():
+        if "Developer ID Application" in line:
+            match = re.search(r'"([^"]+)"', line)
+            if match:
+                return match.group(1)
+    return None
+
+
+def _notarization_args():
+    key_path = (os.environ.get("SUPERAGENT_NOTARY_KEY_PATH")
+                or os.environ.get("APP_STORE_CONNECT_API_KEY_PATH"))
+    key_id = (os.environ.get("SUPERAGENT_NOTARY_KEY_ID")
+              or os.environ.get("APP_STORE_CONNECT_KEY_ID"))
+    issuer = (os.environ.get("SUPERAGENT_NOTARY_ISSUER_ID")
+              or os.environ.get("APP_STORE_CONNECT_ISSUER_ID"))
+    if key_path and key_id and issuer and os.path.isfile(key_path):
+        return ["--key", key_path, "--key-id", key_id, "--issuer", issuer]
+    apple_id = os.environ.get("APPLE_ID") or os.environ.get("SUPERAGENT_NOTARY_APPLE_ID")
+    password = (os.environ.get("APPLE_APP_PASSWORD")
+                or os.environ.get("APPLE_ID_PASSWORD")
+                or os.environ.get("SUPERAGENT_NOTARY_PASSWORD"))
+    team_id = os.environ.get("APPLE_TEAM_ID") or os.environ.get("SUPERAGENT_NOTARY_TEAM_ID")
+    if apple_id and password and team_id:
+        return ["--apple-id", apple_id, "--password", password,
+                "--team-id", team_id]
+    profile = os.environ.get("SUPERAGENT_NOTARY_PROFILE")
+    if profile:
+        return ["--keychain-profile", profile]
+    return None
+
+
+def _notarize(path, notary_args):
+    if not shutil.which("xcrun"):
+        raise RuntimeError("xcrun is required for notarization")
+    result = subprocess.run(
+        ["xcrun", "notarytool", "submit", str(path), *notary_args, "--wait"],
+        capture_output=True, text=True)
+    output = (result.stdout or "") + "\n" + (result.stderr or "")
+    if result.returncode != 0 or "status: Accepted" not in output:
+        tail = output.strip()[-1200:]
+        raise RuntimeError(f"notarization failed for {path}:\n{tail}")
+    subprocess.run(["xcrun", "stapler", "staple", str(path)],
+                   capture_output=True, text=True, check=False)
+
+
 def _info_plist(version):
     return {
         "CFBundleName": "SuperAgent",
@@ -97,7 +153,8 @@ def _info_plist(version):
     }
 
 
-def package_macos(binary, out_dir, version, make_dmg=True):
+def package_macos(binary, out_dir, version, make_dmg=True,
+                  sign_identity=None, notarize=True):
     arch = _cpu_arch()
     outputs = []
     staging = Path(tempfile.mkdtemp(prefix="superagent-macos-"))
@@ -114,10 +171,47 @@ def package_macos(binary, out_dir, version, make_dmg=True):
         with open(contents / "Info.plist", "wb") as handle:
             plistlib.dump(_info_plist(version), handle)
 
-        if shutil.which("codesign"):
+        identity = _find_signing_identity(sign_identity)
+        notary_args = _notarization_args() if notarize else None
+        if identity and shutil.which("codesign"):
+            result = subprocess.run(
+                ["codesign", "--force", "--deep", "--options", "runtime",
+                 "--timestamp", "--sign", identity, str(app)],
+                capture_output=True, text=True)
+            if result.returncode != 0:
+                raise RuntimeError(
+                    "codesign failed:\n" + (result.stderr or result.stdout))
+            verify = subprocess.run(
+                ["codesign", "--verify", "--deep", "--strict", "--verbose=2",
+                 str(app)],
+                capture_output=True, text=True)
+            if verify.returncode != 0:
+                raise RuntimeError(
+                    "codesign verification failed:\n"
+                    + (verify.stderr or verify.stdout))
+            print(f"Signed SuperAgent.app with: {identity}")
+            if notary_args:
+                notary_zip = staging / "SuperAgent-notarize.zip"
+                subprocess.run(
+                    ["ditto", "-c", "-k", "--keepParent", str(app),
+                     str(notary_zip)], check=True)
+                _notarize(notary_zip, notary_args)
+                subprocess.run(
+                    ["xcrun", "stapler", "staple", str(app)],
+                    capture_output=True, text=True, check=False)
+                print("Notarized and stapled SuperAgent.app")
+            else:
+                print("No notarization credentials configured; "
+                      "the app is Developer ID signed but not notarized.")
+        elif shutil.which("codesign"):
             subprocess.run(
                 ["codesign", "--force", "--deep", "--sign", "-", str(app)],
                 capture_output=True, check=False)
+            print("Built with ad-hoc signature (no Developer ID identity).")
+            if notary_args:
+                sys.stderr.write(
+                    "Warning: notarization skipped without a Developer ID "
+                    "signing identity.\n")
 
         zip_path = out_dir / f"SuperAgent-macos-{arch}.zip"
         _zip_directory(app, "SuperAgent.app", zip_path)
@@ -139,6 +233,14 @@ def package_macos(binary, out_dir, version, make_dmg=True):
                  str(dmg_path)],
                 capture_output=True, text=True)
             if result.returncode == 0 and dmg_path.is_file():
+                if identity and shutil.which("codesign"):
+                    subprocess.run(
+                        ["codesign", "--force", "--timestamp", "--sign",
+                         identity, str(dmg_path)],
+                        capture_output=True, check=False)
+                if notary_args and identity:
+                    _notarize(dmg_path, notary_args)
+                    print("Notarized and stapled DMG")
                 outputs.append(dmg_path)
             else:
                 sys.stderr.write(
@@ -285,6 +387,11 @@ def main(argv=None):
                         default=None, help="override platform detection")
     parser.add_argument("--no-dmg", action="store_true",
                         help="skip macOS DMG creation")
+    parser.add_argument("--sign-identity", default=None,
+                        help="macOS Developer ID identity "
+                             "(default: env or auto-detect)")
+    parser.add_argument("--no-notarize", action="store_true",
+                        help="skip macOS notarization even if credentials exist")
     args = parser.parse_args(argv)
 
     version = args.version or _version()
@@ -312,8 +419,10 @@ def main(argv=None):
     out_dir.mkdir(parents=True, exist_ok=True)
 
     if platform_name == "macos":
-        outputs = package_macos(binary, out_dir, version,
-                                make_dmg=not args.no_dmg)
+        outputs = package_macos(
+            binary, out_dir, version, make_dmg=not args.no_dmg,
+            sign_identity=args.sign_identity,
+            notarize=not args.no_notarize)
     elif platform_name == "linux":
         outputs = package_linux(binary, out_dir, version)
     else:
