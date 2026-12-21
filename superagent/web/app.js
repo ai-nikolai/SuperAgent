@@ -686,6 +686,8 @@ function renderComposer() {
     text = req.kind === "permission" ? `Waiting for permission: ${req.name}` : "Waiting for your response above";
   } else if (!connected) {
     text = (chat.transport && chat.transport.message) || "Reconnecting…";
+  } else if (chat.paused || (chat.state && chat.state.paused)) {
+    text = "Paused";
   } else if (busy) {
     const st = chat.status;
     if (chat.streaming && chat.streaming.content) text = "Responding…";
@@ -2832,8 +2834,21 @@ function handleProtocolEvent(event) {
     renderTranscript();
     return;
   }
+  if (type === "paused") {
+    chat.paused = true;
+    chat.state = event.state || chat.state;
+    renderHeader(); renderComposer(); renderDrawer();
+    return;
+  }
+  if (type === "resumed") {
+    chat.paused = false;
+    chat.state = event.state || chat.state;
+    renderHeader(); renderComposer(); renderDrawer();
+    return;
+  }
   if (type === "turn.start") {
     store.pendingCommand = null;
+    chat.paused = false;
     chat.busy = true; chat.status = null;
     chat.streaming = { active: false, content: "", reasoning: "" };
     renderComposer();
@@ -2963,6 +2978,7 @@ function handleProtocolEvent(event) {
     }
     chat.streaming = { active: false, content: "", reasoning: "" };
     chat.busy = false;
+    chat.paused = false;
     chat.status = null;
     chat.pending = [];
     renderTranscript();

@@ -52,7 +52,8 @@ fast web UI served from your own machine and shown in a native window.
   connection, generation limits, plan strategy and verification/nudge options,
   compaction strategy, tool/permission flags, runtime recovery strategy, todo
   tracking and scratchpad, each with a plain-language description and strategy
-  explanations.
+  explanations. Saving settings while a turn is running pauses mini-code at the
+  next safe boundary, applies the changes, and resumes the turn.
 - **Global model providers** — save any number of reusable OpenAI-compatible
   endpoints (name, base URL, model, API key) with a default for new sessions;
   pick one when starting a chat; in an active session the composer has a

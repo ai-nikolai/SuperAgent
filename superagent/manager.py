@@ -108,6 +108,7 @@ class Chat:
         self.closed = False
         self.connected = False
         self.busy = False
+        self.paused = False
         self.status = None
         self.streaming = {"active": False, "content": "", "reasoning": ""}
         self.state = {}
@@ -260,6 +261,7 @@ class Chat:
             "state": copy.deepcopy(self.state),
             "transcript": list(self.transcript),
             "busy": self.busy,
+            "paused": self.paused,
             "status": copy.deepcopy(self.status),
             "streaming": dict(self.streaming),
             "pending": [copy.deepcopy(p) for p in self.pending.values()],
@@ -285,6 +287,7 @@ class Chat:
                 "title": self.title or "New session",
                 "workdir": self.workdir,
                 "busy": self.busy,
+                "paused": self.paused,
                 "connected": self.connected,
                 "transport": dict(self.transport),
                 "created_at": self.created_at,
@@ -635,10 +638,40 @@ class Chat:
         result = self.command("settings.list")
         return result.get("settings", [])
 
+    def wait_until_paused(self, timeout=300.0):
+        """Wait for the active turn to reach its next pause point."""
+        deadline = time.time() + max(float(timeout or 0), 0.1)
+        while time.time() < deadline:
+            with self.lock:
+                if self.paused:
+                    return True
+                if self.closed or not self.busy:
+                    return False
+            time.sleep(0.05)
+        return False
+
     def set_settings(self, changes):
         if not isinstance(changes, dict) or not changes:
             raise ChatError("no changes provided")
-        result = self.command("settings.set", changes=changes)
+        paused_here = False
+        with self.lock:
+            busy = self.busy
+            already_paused = self.paused
+        if busy and not already_paused:
+            result = self.command("pause", timeout=10.0)
+            state = str(result.get("state") or "")
+            if state == "pausing":
+                paused_here = self.wait_until_paused()
+            elif state == "paused":
+                paused_here = True
+        try:
+            result = self.command("settings.set", changes=changes)
+        finally:
+            if paused_here:
+                try:
+                    self.command("resume", timeout=10.0)
+                except Exception:
+                    pass
         with self.lock:
             return {"ok": True, "state": copy.deepcopy(self.state)}
 
@@ -768,7 +801,20 @@ class Chat:
                     if "busy" in state:
                         self.busy = bool(state.get("busy"))
                 self._broadcast_locked(event)
+            elif mtype == "paused":
+                self.paused = True
+                state = event.get("state")
+                if isinstance(state, dict):
+                    self.state = copy.deepcopy(state)
+                self._broadcast_locked(event)
+            elif mtype == "resumed":
+                self.paused = False
+                state = event.get("state")
+                if isinstance(state, dict):
+                    self.state = copy.deepcopy(state)
+                self._broadcast_locked(event)
             elif mtype == "turn.end":
+                self.paused = False
                 cancelled = bool(event.get("cancelled"))
                 if self.streaming.get("content") or self.streaming.get("reasoning"):
                     entry = self._entry_message(
@@ -809,6 +855,7 @@ class Chat:
 
     def _handle_ready_locked(self, event):
         self.connected = True
+        self.paused = False
         self._reconnecting = False
         self._version = event.get("version")
         self.mini_session_id = event.get("session_id") or self.mini_session_id

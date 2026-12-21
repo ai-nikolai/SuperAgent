@@ -513,6 +513,56 @@ class ChatFlowTest(SuperAgentBase):
         manager.close_chat(snapshot["id"])
         manager.close_chat(restored_snapshot["id"])
 
+    def test_settings_save_pauses_and_resumes_busy_turn(self):
+        self.llm = MockLLM([
+            {"kind": "tool_call", "call_id": "c1",
+             "name": "run_shell_command",
+             "arguments": json.dumps({"command": "sleep 1"})},
+            {"text": "resumed reply"},
+        ])
+        manager = self.local_manager()
+        snapshot = manager.open_chat({
+            "host_id": "local", "workdir": self.tmp,
+            "options": self.chat_options(enable_shell=True),
+        })
+        chat = manager.get_chat(snapshot["id"])
+        inbox, _ = chat.subscribe()
+        try:
+            chat.send_prompt("run a slow tool")
+            deadline = time.time() + 8
+            started = False
+            while time.time() < deadline and not started:
+                try:
+                    event = inbox.get(timeout=0.2)
+                except Exception:
+                    continue
+                if (event.get("type") == "tool.start"
+                        and event.get("name") == "run_shell_command"):
+                    started = True
+            self.assertTrue(started)
+            result = manager.update_chat_settings(
+                chat.id, {"display-mode": "collapsed"})
+            self.assertTrue(result["ok"])
+            self.assertEqual(result["state"]["display_mode"], "collapsed")
+            deadline = time.time() + 12
+            replied = False
+            ended = False
+            while time.time() < deadline and not (replied and ended):
+                try:
+                    event = inbox.get(timeout=0.2)
+                except Exception:
+                    continue
+                if (event.get("type") == "assistant.message"
+                        and event.get("content") == "resumed reply"):
+                    replied = True
+                if event.get("type") == "turn.end":
+                    ended = True
+            self.assertTrue(replied and ended)
+            self.assertFalse(chat.paused)
+        finally:
+            chat.unsubscribe(inbox)
+            manager.close_chat(snapshot["id"])
+
     def test_global_model_providers_and_apply_to_session(self):
         self.llm = MockLLM([{"text": "provider reply"}])
         manager = self.local_manager()
