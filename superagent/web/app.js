@@ -2157,7 +2157,10 @@ function renderUpdateModal(info, state = {}) {
   const error = state.error || info.error;
   let hero = "";
   if (state.phase === "installing") {
-    hero = `<div class="update-hero"><h3>Installing latest version…</h3><p>pip is downloading and installing <code>${escapeHtml(info.package_name || "superagent-desktop")}</code>. This can take a moment.</p></div>
+    const installingText = info.frozen
+      ? "Downloading and verifying the latest desktop release. This can take a moment."
+      : `pip is downloading and installing <code>${escapeHtml(info.package_name || "superagent-desktop")}</code>. This can take a moment.`;
+    hero = `<div class="update-hero"><h3>Installing latest version…</h3><p>${installingText}</p></div>
       <div class="update-progress"><span class="spinner"></span><span>${escapeHtml(state.message || "Installing update…")}</span></div>`;
   } else if (state.phase === "relaunching") {
     hero = `<div class="update-hero available"><h3>Updated to v${escapeHtml(latest)}</h3><p>Relaunching SuperAgent — the window will reload automatically when the new server is ready.</p></div>
@@ -2165,27 +2168,33 @@ function renderUpdateModal(info, state = {}) {
   } else if (error) {
     hero = `<div class="update-hero error"><h3>Could not check for updates</h3><p>${escapeHtml(error)}</p></div>`;
   } else if (info.update_available) {
-    hero = `<div class="update-hero available"><h3>Update available: v${escapeHtml(latest)}</h3><p>A newer version of SuperAgent is available on PyPI. Installs with pip and relaunches in place.</p></div>`;
+    const availableText = info.frozen
+      ? "A newer SuperAgent release is available on GitHub Releases. The app downloads the matching build, verifies its checksum, replaces this installation and restarts in place."
+      : "A newer version of SuperAgent is available on PyPI. Installs with pip and relaunches in place.";
+    hero = `<div class="update-hero available"><h3>Update available: v${escapeHtml(latest)}</h3><p>${availableText}</p></div>`;
   } else {
     hero = `<div class="update-hero"><h3>You're on the latest version</h3><p>SuperAgent v${escapeHtml(current)} is up to date.</p></div>`;
   }
   let note = "";
   if (info.frozen) {
-    note = `<div class="help" style="margin-bottom:12px">This is a standalone single-file build, so it cannot update through pip. Download the latest single-file build from <a href="https://github.com/ai-nikolai/SuperAgent/releases" rel="noreferrer">GitHub releases</a>.</div>`;
+    note = `<div class="help" style="margin-bottom:12px">This is a standalone or desktop build. Updates come from <a href="https://github.com/ai-nikolai/SuperAgent/releases" rel="noreferrer">GitHub Releases</a>, are verified with the release SHA-256 checksums, and replace this installation in place.</div>`;
   }
   const busy = state.phase === "installing" || state.phase === "relaunching";
+  const installLabel = info.frozen ? "Install v" + escapeHtml(latest) + " &amp; restart" : "Install v" + escapeHtml(latest) + " &amp; relaunch";
   const action = info.update_available && info.can_update && !busy
-    ? `<button class="primary-btn" id="update-install" type="button">Install v${escapeHtml(latest)} &amp; relaunch</button>`
+    ? `<button class="primary-btn" id="update-install" type="button">${installLabel}</button>`
     : (!busy ? `<button class="ghost-btn" id="update-recheck" type="button">Check again</button>` : "");
-  openModal(`${modalHead("Update SuperAgent", "Check PyPI for the latest release and install it in place.")}
+  const latestLabel = info.frozen ? "Latest release" : "Latest on PyPI";
+  const projectLabel = info.frozen ? "GitHub releases" : "superagent-desktop";
+  openModal(`${modalHead("Update SuperAgent", info.frozen ? "Check GitHub Releases for the latest build and install it in place." : "Check PyPI for the latest release and install it in place.")}
     ${hero}
     <div class="update-versions">
       <div class="update-version"><div class="label">Current version</div><div class="value">v${escapeHtml(current)}</div></div>
-      <div class="update-version"><div class="label">Latest on PyPI</div><div class="value">${latest ? "v" + escapeHtml(latest) : "—"}</div></div>
+      <div class="update-version"><div class="label">${latestLabel}</div><div class="value">${latest ? "v" + escapeHtml(latest) : "—"}</div></div>
     </div>
     <div class="kv" style="margin-bottom:12px">
       <span class="k">Install source</span><span class="v">${escapeHtml(info.install_method || "PyPI")}</span>
-      <span class="k">Project</span><span class="v"><a href="${escapeHtml(info.project_url || "https://pypi.org/project/superagent-desktop/")}" rel="noreferrer">superagent-desktop</a></span>
+      <span class="k">Project</span><span class="v"><a href="${escapeHtml(info.project_url || "https://pypi.org/project/superagent-desktop/")}" rel="noreferrer">${projectLabel}</a></span>
     </div>
     ${note}
     ${state.message && busy ? `<div class="help">${escapeHtml(state.message)}</div>` : ""}
@@ -2201,7 +2210,7 @@ function renderUpdateModal(info, state = {}) {
   const install = $("#update-install");
   if (install) {
     install.addEventListener("click", async () => {
-      renderUpdateModal(info, { phase: "installing", message: "Running pip install…" });
+      renderUpdateModal(info, { phase: "installing", message: info.frozen ? "Downloading update…" : "Running pip install…" });
       try {
         const result = await api.runUpdate();
         if (result && result.updated) {
@@ -2249,8 +2258,8 @@ function waitForRelaunch(expectedVersion) {
 }
 
 async function openUpdateModal(refresh = false) {
-  openModal(`${modalHead("Update SuperAgent", "Check PyPI for the latest release and install it in place.")}
-    <div class="modal-busy">Checking PyPI for updates…</div>
+  openModal(`${modalHead("Update SuperAgent", "Check for the latest release and install it in place.")}
+    <div class="modal-busy">Checking for updates…</div>
     <div class="modal-actions"><span class="spacer"></span><button class="ghost-btn" data-modal-close>Close</button></div>`);
   let info;
   try {

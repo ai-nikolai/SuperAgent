@@ -1,4 +1,6 @@
 """SuperAgent backend tests: protocol, hosts (local + fake SSH), server."""
+import hashlib
+import io
 import json
 import os
 import shutil
@@ -10,6 +12,7 @@ import time
 import unittest
 import urllib.error
 import urllib.request
+import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from superagent import config as config_mod
@@ -1053,7 +1056,7 @@ class UpdaterTest(SuperAgentBase):
         self.assertIn("--upgrade", calls[0])
         self.assertTrue(relaunched.wait(2.0))
 
-    def test_up_to_date_and_frozen_builds(self):
+    def test_up_to_date_install_is_a_noop(self):
         pypi_url = self._serve_pypi("0.1.3")
         calls = []
 
@@ -1071,11 +1074,142 @@ class UpdaterTest(SuperAgentBase):
         self.assertTrue(result["ok"])
         self.assertFalse(result["updated"])
         self.assertEqual(calls, [])
-        frozen = Updater(pypi_url=pypi_url, current_version="0.1.0",
-                         frozen=True, runner=Runner())
-        self.assertFalse(frozen.check(refresh=True)["can_update"])
-        with self.assertRaises(UpdaterError):
-            frozen.install_latest()
+
+    def _serve_github_release(self, version, payloads, checksum_text=None):
+        assets = dict(payloads)
+        if checksum_text is None:
+            lines = []
+            for name, payload in sorted(assets.items()):
+                digest = hashlib.sha256(payload).hexdigest()
+                lines.append(f"{digest}  {name}")
+            checksum_text = "\n".join(lines) + "\n"
+        assets["SHA256SUMS.txt"] = checksum_text.encode("utf-8")
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                return
+
+            def do_GET(self):
+                port = self.server.server_address[1]
+                path = self.path.split("?", 1)[0]
+                if path == "/releases/latest":
+                    body = json.dumps({
+                        "tag_name": f"v{version}",
+                        "assets": [{
+                            "name": name,
+                            "size": len(data),
+                            "browser_download_url": (
+                                f"http://127.0.0.1:{port}/download/{name}"),
+                        } for name, data in sorted(assets.items())],
+                    }).encode()
+                    content_type = "application/json"
+                elif path.startswith("/download/"):
+                    name = path[len("/download/"):]
+                    if name not in assets:
+                        self.send_response(404)
+                        self.end_headers()
+                        return
+                    body = assets[name]
+                    content_type = "application/octet-stream"
+                else:
+                    self.send_response(404)
+                    self.end_headers()
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", content_type)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        server.daemon_threads = True
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return f"http://127.0.0.1:{server.server_address[1]}/releases/latest"
+
+    def test_frozen_standalone_update_replaces_executable(self):
+        target = os.path.join(self.tmp, "superagent")
+        with open(target, "wb") as handle:
+            handle.write(b"old-binary")
+        os.chmod(target, 0o755)
+        github_url = self._serve_github_release(
+            "9.9.9", {"superagent-linux-x86_64": b"new-binary"})
+        relaunched = threading.Event()
+        updater = Updater(
+            on_relaunch=relaunched.set, github_url=github_url,
+            current_version="0.1.3", frozen=True,
+            platform_name="linux", arch="x86_64",
+            executable_path=target, app_bundle="",
+            relaunch_delay=0.05)
+        info = updater.check(refresh=True)
+        self.assertEqual(info["latest_version"], "9.9.9")
+        self.assertTrue(info["update_available"])
+        self.assertTrue(info["can_update"])
+        self.assertEqual(info["asset_name"], "superagent-linux-x86_64")
+        self.assertIsNone(info["error"])
+        result = updater.install_latest()
+        self.assertTrue(result["ok"])
+        self.assertTrue(result["updated"])
+        self.assertEqual(result["latest_version"], "9.9.9")
+        with open(target, "rb") as handle:
+            self.assertEqual(handle.read(), b"new-binary")
+        self.assertTrue(os.access(target, os.X_OK))
+        self.assertTrue(relaunched.wait(2.0))
+
+    def test_frozen_macos_app_bundle_update(self):
+        app_dir = os.path.join(self.tmp, "SuperAgent.app")
+        macos_dir = os.path.join(app_dir, "Contents", "MacOS")
+        os.makedirs(macos_dir)
+        executable = os.path.join(macos_dir, "SuperAgent")
+        with open(executable, "wb") as handle:
+            handle.write(b"old-mac-binary")
+        with open(os.path.join(app_dir, "Contents", "Info.plist"), "wb") as handle:
+            handle.write(b"old-plist")
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+            binary_info = zipfile.ZipInfo("SuperAgent.app/Contents/MacOS/SuperAgent")
+            binary_info.external_attr = 0o100755 << 16
+            archive.writestr(binary_info, b"new-mac-binary")
+            plist_info = zipfile.ZipInfo("SuperAgent.app/Contents/Info.plist")
+            plist_info.external_attr = 0o100644 << 16
+            archive.writestr(plist_info, b"new-plist")
+        github_url = self._serve_github_release(
+            "9.9.9", {"SuperAgent-macos-arm64.zip": buffer.getvalue()})
+        relaunched = threading.Event()
+        updater = Updater(
+            on_relaunch=relaunched.set, github_url=github_url,
+            current_version="0.1.3", frozen=True,
+            platform_name="macos", arch="arm64",
+            executable_path=executable, app_bundle=app_dir,
+            relaunch_delay=0.05)
+        info = updater.check(refresh=True)
+        self.assertEqual(info["asset_name"], "SuperAgent-macos-arm64.zip")
+        result = updater.install_latest()
+        self.assertTrue(result["updated"])
+        with open(executable, "rb") as handle:
+            self.assertEqual(handle.read(), b"new-mac-binary")
+        with open(os.path.join(app_dir, "Contents", "Info.plist"), "rb") as handle:
+            self.assertEqual(handle.read(), b"new-plist")
+        self.assertTrue(relaunched.wait(2.0))
+
+    def test_frozen_update_rejects_bad_checksum(self):
+        target = os.path.join(self.tmp, "superagent")
+        with open(target, "wb") as handle:
+            handle.write(b"old-binary")
+        os.chmod(target, 0o755)
+        github_url = self._serve_github_release(
+            "9.9.9", {"superagent-linux-x86_64": b"new-binary"},
+            checksum_text="0" * 64 + "  superagent-linux-x86_64\n")
+        updater = Updater(
+            github_url=github_url, current_version="0.1.3", frozen=True,
+            platform_name="linux", arch="x86_64",
+            executable_path=target, app_bundle="")
+        with self.assertRaises(UpdaterError) as ctx:
+            updater.install_latest()
+        self.assertIn("SHA-256", str(ctx.exception))
+        with open(target, "rb") as handle:
+            self.assertEqual(handle.read(), b"old-binary")
 
     def test_check_handles_network_errors(self):
         updater = Updater(pypi_url="http://127.0.0.1:1/json",
@@ -1084,6 +1218,14 @@ class UpdaterTest(SuperAgentBase):
         self.assertIsNone(info["latest_version"])
         self.assertFalse(info["update_available"])
         self.assertIn("Could not check PyPI", info["error"])
+        frozen = Updater(github_url="http://127.0.0.1:1/json",
+                         current_version="0.1.0", frozen=True,
+                         platform_name="linux", arch="x86_64",
+                         executable_path="/tmp/superagent", app_bundle="")
+        info = frozen.check(refresh=True)
+        self.assertFalse(info["update_available"])
+        self.assertFalse(info["can_update"])
+        self.assertIn("Could not check GitHub releases", info["error"])
 
 
 class ServerTest(SuperAgentBase):

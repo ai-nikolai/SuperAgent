@@ -73,10 +73,12 @@ fast web UI served from your own machine and shown in a native window.
   settings** sits next to **Context** in the top bar.
 - **Theme picker** — Appearance opens a list of themes (System, Light, Solar
   Night) instead of cycling through them.
-- **In-app updates** — the **Update** button in the sidebar footer checks
-  PyPI, highlights and shows the new version when available, installs it with
-  `pip`, and relaunches the server on the same port/token; the open window
-  reloads into the new version.
+- **In-app updates** — the **Update** button in the sidebar footer checks for
+  updates, highlights when a newer version is available, and installs it in
+  place. Pip installs use PyPI; standalone binaries and desktop apps check
+  GitHub Releases, download the matching build, verify `SHA256SUMS.txt`,
+  replace the executable or `SuperAgent.app` bundle, and restart. The open
+  window reloads into the new version.
 - **Transcript polish** — user and assistant messages carry local timestamps
   and render markdown (headings, lists, tables, task lists, links, code blocks,
   blockquotes); streaming assistant text also renders markdown live.

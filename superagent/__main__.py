@@ -180,6 +180,15 @@ def main(argv=None):
 
     def relaunch_process():
         """Re-exec the app on the same port/token after an update."""
+        if sys.platform == "win32" and getattr(sys, "frozen", False):
+            # The Windows updater helper waits for this process to exit, then
+            # replaces the executable and starts the new build.
+            try:
+                sys.stdout.flush()
+                sys.stderr.flush()
+            except Exception:
+                pass
+            os._exit(0)
         window_pid = args.attach_window_pid
         if window_pid is None:
             try:
