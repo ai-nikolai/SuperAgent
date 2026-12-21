@@ -20,6 +20,7 @@ jobs:
           python-version: ${{ matrix.python-version }}
 
       - name: Install package and pinned mini-code dependency
+        shell: bash
         run: |
           python -m pip install --upgrade pip setuptools packaging wheel
           for attempt in 1 2 3; do
@@ -75,6 +76,7 @@ jobs:
           python-version: "3.12"
 
       - name: Install PyInstaller and pinned mini-code dependency
+        shell: bash
         run: |
           python -m pip install --upgrade pip
           for attempt in 1 2 3; do
