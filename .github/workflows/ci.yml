@@ -22,7 +22,11 @@ jobs:
       - name: Install package and pinned mini-code dependency
         run: |
           python -m pip install --upgrade pip setuptools packaging wheel
-          python -m pip install --no-build-isolation .
+          for attempt in 1 2 3; do
+            python -m pip install --no-build-isolation . && break
+            if [ "$attempt" = "3" ]; then exit 1; fi
+            sleep 15
+          done
 
       - name: Run test suite
         run: python -m unittest discover -s tests -p "test_*.py" -v
@@ -73,7 +77,11 @@ jobs:
       - name: Install PyInstaller and pinned mini-code dependency
         run: |
           python -m pip install --upgrade pip
-          python -m pip install pyinstaller .
+          for attempt in 1 2 3; do
+            python -m pip install pyinstaller . && break
+            if [ "$attempt" = "3" ]; then exit 1; fi
+            sleep 15
+          done
 
       - name: Build single-file app
         run: python scripts/build_app.py
