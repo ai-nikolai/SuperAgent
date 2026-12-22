@@ -86,6 +86,10 @@ class MockLLM:
                                    "completion_tokens": 3,
                                    "total_tokens": 9}, "choices": []},
                     ]
+                if scripted.get("reasoning"):
+                    chunks.insert(0, {"choices": [{"delta": {
+                        "reasoning_content": scripted["reasoning"]},
+                        "finish_reason": None}]})
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
                 self.end_headers()
@@ -518,6 +522,55 @@ class ChatFlowTest(SuperAgentBase):
         self.assertIn("hello from superagent", " ".join(contents).lower())
         manager.close_chat(snapshot["id"])
         manager.close_chat(restored_snapshot["id"])
+
+    def test_previous_thoughts_are_kept_per_step_and_after_restore(self):
+        target = os.path.join(self.tmp, "thoughts.txt")
+        with open(target, "w", encoding="utf-8") as handle:
+            handle.write("hello\n")
+        self.llm = MockLLM([
+            {"kind": "tool_call", "call_id": "c1", "name": "read_file",
+             "arguments": json.dumps({"file_path": target}),
+             "reasoning": "first thought before reading"},
+            {"text": "Done", "reasoning": "second thought before replying"},
+        ])
+        manager = self.local_manager()
+        snapshot = manager.open_chat({
+            "host_id": "local", "workdir": self.tmp,
+            "options": self.chat_options(),
+        })
+        chat = manager.get_chat(snapshot["id"])
+        restored_snapshot = None
+        try:
+            chat.send_prompt("read it")
+            collect_until(chat, lambda e: e.get("type") == "turn.end")
+            final = chat.snapshot()
+            assistant = [e for e in final["transcript"]
+                         if e.get("type") == "message"
+                         and e.get("role") == "assistant"]
+            self.assertEqual(len(assistant), 2)
+            self.assertEqual(assistant[0].get("content"), "")
+            self.assertEqual(assistant[0].get("reasoning"),
+                             "first thought before reading")
+            self.assertEqual(assistant[1].get("content"), "Done")
+            self.assertEqual(assistant[1].get("reasoning"),
+                             "second thought before replying")
+            # Reload/restore keeps every previous thought readable.
+            restored_snapshot = manager.open_chat({
+                "host_id": "local", "workdir": self.tmp,
+                "resume_session_id": snapshot["mini_session_id"],
+                "options": {},
+            })
+            restored = [e for e in restored_snapshot["transcript"]
+                        if e.get("type") == "message"
+                        and e.get("role") == "assistant"]
+            self.assertEqual(
+                [e.get("reasoning") for e in restored],
+                ["first thought before reading",
+                 "second thought before replying"])
+        finally:
+            manager.close_chat(snapshot["id"])
+            if restored_snapshot is not None:
+                manager.close_chat(restored_snapshot["id"])
 
     def test_open_chat_keeps_full_file_access_option(self):
         self.llm = MockLLM([{"text": "ok"}])

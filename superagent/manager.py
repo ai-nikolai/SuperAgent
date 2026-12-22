@@ -710,11 +710,10 @@ class Chat:
                 self._broadcast_locked(event)
             elif mtype == "assistant.message":
                 content = event.get("content") or ""
-                reasoning = self.streaming.get("reasoning") or None
+                reasoning = event.get("reasoning_content")
+                if not reasoning:
+                    reasoning = self.streaming.get("reasoning") or None
                 if content.strip() or reasoning:
-                    if not content.strip() and reasoning:
-                        # Reasoning-only step: keep it collapsible, content empty.
-                        pass
                     entry = self._entry_message(
                         "assistant", content, reasoning=reasoning)
                     self.transcript.append(entry)
@@ -723,6 +722,15 @@ class Chat:
                 self.status = None
                 self._broadcast_locked(event)
             elif mtype == "tool.start":
+                # Older mini-code builds did not emit assistant.message for a
+                # reasoning-only tool step; keep that thought readable.
+                if (self.streaming.get("content")
+                        or self.streaming.get("reasoning")):
+                    self.transcript.append(self._entry_message(
+                        "assistant", self.streaming.get("content") or "",
+                        reasoning=self.streaming.get("reasoning") or None))
+                    self.streaming = {"active": False, "content": "",
+                                      "reasoning": ""}
                 call_id = event.get("call_id") or self._new_entry_id()
                 entry = self._entry_tool(
                     call_id, event.get("name"), event.get("params") or {})
