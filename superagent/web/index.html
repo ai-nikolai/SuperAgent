@@ -63,7 +63,10 @@
     <div class="workspace">
       <section class="home-view hidden" id="home-view"></section>
       <section class="chat-pane" id="chat-pane">
-        <div class="transcript" id="transcript"></div>
+        <div class="transcript-wrap">
+          <div class="transcript" id="transcript"></div>
+          <button class="jump-latest hidden" id="jump-latest" type="button" aria-label="Jump to latest messages">↓ Jump to latest</button>
+        </div>
         <div class="workings-line hidden" id="workings-line" aria-live="polite"></div>
         <div class="composer-wrap">
           <div class="pending-host hidden" id="pending-host"></div>

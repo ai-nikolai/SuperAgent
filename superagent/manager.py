@@ -1517,7 +1517,8 @@ class Manager:
         options = payload.get("options")
         if not isinstance(options, dict):
             options = {}
-        allowed_bool = ("ask_permission", "sudo", "enable_shell", "plan",
+        allowed_bool = ("ask_permission", "sudo", "enable_shell",
+                        "full_file_access", "plan",
                         "enable_subagents", "background",
                         "dynamic_todo_tracking", "auto_mode", "scratchpad",
                         "skills", "strict_verify", "allow_nudge")
