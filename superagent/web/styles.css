@@ -548,6 +548,31 @@ button { cursor: pointer; }
 /* ---------- pending permission / request card ---------- */
 .composer-wrap { flex: 0 0 auto; padding: 0 24px 12px; width: 100%; max-width: 888px; margin: 0 auto; }
 .pending-host { margin-bottom: 8px; }
+.queue-host { margin-bottom: 8px; }
+.queue-strip {
+  border: 1px solid var(--border); border-radius: var(--radius);
+  background: var(--bg-elevated); box-shadow: var(--shadow-sm); padding: 7px 10px;
+}
+.queue-strip-head {
+  display: flex; align-items: center; gap: 6px; margin-bottom: 5px;
+  font-size: 10px; font-weight: 650; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted);
+}
+.queue-count {
+  min-width: 17px; height: 15px; padding: 0 5px; border-radius: 10px;
+  background: var(--accent-soft); color: var(--accent);
+  display: inline-flex; align-items: center; justify-content: center;
+  font-size: 9.5px; letter-spacing: 0;
+}
+.queue-hint { margin-left: auto; font-size: 10.5px; font-weight: 500; letter-spacing: 0; text-transform: none; color: var(--faint); }
+.queue-items { display: flex; flex-direction: column; gap: 4px; max-height: 112px; overflow-y: auto; }
+.queue-item { display: flex; align-items: flex-start; gap: 6px; font-size: 12px; line-height: 1.4; color: var(--text-soft); }
+.queue-index {
+  flex: 0 0 auto; width: 16px; height: 16px; margin-top: 1px; border-radius: 50%;
+  background: var(--code-bg); border: 1px solid var(--border); color: var(--muted);
+  font-family: var(--font-mono); font-size: 9.5px;
+  display: inline-flex; align-items: center; justify-content: center;
+}
+.queue-text { min-width: 0; overflow-wrap: anywhere; }
 .pending-card {
   border: 1px solid var(--warn); background: var(--panel);
   border-radius: var(--radius-lg); padding: 12px 14px;

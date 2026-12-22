@@ -113,6 +113,7 @@ class Chat:
         self.streaming = {"active": False, "content": "", "reasoning": ""}
         self.state = {}
         self.transcript = []
+        self.queued = []
         self.pending = {}
         self.last_usage = None
         self.logs = deque(maxlen=300)
@@ -260,6 +261,7 @@ class Chat:
             "created_at": self.created_at,
             "state": copy.deepcopy(self.state),
             "transcript": list(self.transcript),
+            "queued": copy.deepcopy(self.queued),
             "busy": self.busy,
             "paused": self.paused,
             "status": copy.deepcopy(self.status),
@@ -569,7 +571,18 @@ class Chat:
                 connection.prompt(text, message_id=message_id)
             except TransportError as exc:
                 raise ChatError(str(exc)) from exc
-            return {"id": message_id}
+            if self.busy:
+                self.queued.append({
+                    "id": message_id,
+                    "text": text,
+                    "created_at": time.time(),
+                })
+                self._broadcast_locked({
+                    "type": "queue.updated",
+                    "queued": copy.deepcopy(self.queued),
+                })
+                return {"id": message_id, "queued": True}
+            return {"id": message_id, "queued": False}
 
     def send_cancel(self):
         with self.lock:
@@ -843,7 +856,18 @@ class Chat:
                 future = self.waiters.pop(command_id, None)
                 if future is not None and not future.done():
                     future.set_result(event)
-            elif mtype in ("ack", "pong", "farewell"):
+            elif mtype == "ack":
+                message_id = str(event.get("id") or "")
+                if message_id:
+                    remaining = [item for item in self.queued
+                                 if str(item.get("id")) != message_id]
+                    if len(remaining) != len(self.queued):
+                        self.queued = remaining
+                        self._broadcast_locked({
+                            "type": "queue.updated",
+                            "queued": copy.deepcopy(self.queued),
+                        })
+            elif mtype in ("pong", "farewell"):
                 # Acknowledgements and the farewell summary are not needed by
                 # the live transcript; keep shutdown for connection lifecycle.
                 if mtype == "farewell":
@@ -879,6 +903,7 @@ class Chat:
         self.streaming = {"active": False, "content": "", "reasoning": ""}
         self.status = None
         self.pending = {}
+        self.queued = []
         self._saw_shutdown = False
         self.transport = {"status": "connected", "message": "", "detail": ""}
         self._ready_event.set()
@@ -891,6 +916,7 @@ class Chat:
             "restored": bool(event.get("restored")),
             "state": copy.deepcopy(self.state),
             "transcript": list(self.transcript),
+            "queued": list(self.queued),
             "busy": self.busy,
             "transport": dict(self.transport),
             "title": self.title or "New session",

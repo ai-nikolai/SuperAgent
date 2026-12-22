@@ -542,6 +542,72 @@ class ChatFlowTest(SuperAgentBase):
         manager.close_chat(snapshot["id"])
         manager.close_chat(restored_snapshot["id"])
 
+    def test_queued_prompts_are_exposed_and_cleared_when_consumed(self):
+        started = threading.Event()
+        release = threading.Event()
+
+        def slow(handler, payload):
+            started.set()
+            release.wait(10)
+            handler.stream_scripted({"text": "first reply"})
+
+        self.llm = MockLLM([slow, {"text": "second reply"},
+                            {"text": "third reply"}])
+        manager = self.local_manager()
+        snapshot = manager.open_chat({
+            "host_id": "local", "workdir": self.tmp,
+            "options": self.chat_options(),
+        })
+        chat = manager.get_chat(snapshot["id"])
+        inbox, _ = chat.subscribe()
+        try:
+            chat.send_prompt("first")
+            self.assertTrue(started.wait(5))
+            first = chat.send_prompt("queued one")
+            second = chat.send_prompt("queued two")
+            self.assertTrue(first.get("queued"))
+            self.assertTrue(second.get("queued"))
+            queued = chat.snapshot()["queued"]
+            self.assertEqual([item["text"] for item in queued],
+                             ["queued one", "queued two"])
+            queue_events = []
+            deadline = time.time() + 5
+            while time.time() < deadline:
+                if any(len(e.get("queued") or []) == 2
+                       for e in queue_events):
+                    break
+                try:
+                    event = inbox.get(timeout=0.2)
+                except Exception:
+                    continue
+                if event.get("type") == "queue.updated":
+                    queue_events.append(event)
+            self.assertTrue(queue_events)
+            self.assertEqual([item["text"] for item in queue_events[-1]["queued"]],
+                             ["queued one", "queued two"])
+            release.set()
+            deadline = time.time() + 20
+            while time.time() < deadline:
+                snap = chat.snapshot()
+                if (not snap["busy"] and not snap["queued"]
+                        and any(e.get("type") == "message"
+                                and e.get("role") == "assistant"
+                                and e.get("content") == "third reply"
+                                for e in snap["transcript"])):
+                    break
+                time.sleep(0.15)
+            snap = chat.snapshot()
+            self.assertEqual(snap["queued"], [])
+            user_texts = [e.get("content") for e in snap["transcript"]
+                          if e.get("type") == "message"
+                          and e.get("role") == "user"]
+            self.assertEqual(user_texts,
+                             ["first", "queued one", "queued two"])
+        finally:
+            release.set()
+            chat.unsubscribe(inbox)
+            manager.close_chat(snapshot["id"])
+
     def test_session_state_lists_available_skills(self):
         skill_dir = os.path.join(self.tmp, ".mini", "demo")
         os.makedirs(skill_dir)
