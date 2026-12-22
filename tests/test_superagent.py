@@ -203,6 +203,25 @@ class HostBuilderTest(SuperAgentBase):
         self.assertIn("--verbose", args)
         self.assertIn("predict-files", args)
 
+    def test_local_and_remote_paths_include_common_tool_directories(self):
+        env = hosts_mod._local_env(
+            {"id": "local", "kind": "local",
+             "environment": {"PATH": "/custom/bin", "CUSTOM": "1"}},
+            {})
+        parts = env["PATH"].split(os.pathsep)
+        self.assertEqual(parts[0], "/custom/bin")
+        for expected in ("/opt/homebrew/bin", "/usr/local/bin",
+                         os.path.expanduser("~/.local/bin")):
+            self.assertIn(expected, parts)
+        self.assertEqual(env["CUSTOM"], "1")
+        remote = hosts_mod._remote_script(
+            {"id": "remote", "kind": "ssh"},
+            {"type": "module", "python": "python3"}, "~",
+            ["--protocol"])
+        for expected in ("/opt/homebrew/bin", "/usr/local/bin",
+                         "$HOME/.local/bin", "$HOME/.cargo/bin"):
+            self.assertIn(expected, remote)
+
     def test_ssh_command_options_and_remote_spec_rendering(self):
         host = {
             "id": "h", "kind": "ssh", "ssh_target": "me@example.com",
