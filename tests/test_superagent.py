@@ -528,7 +528,8 @@ class ChatFlowTest(SuperAgentBase):
         self.assertTrue(found)
         self.assertEqual(os.path.realpath(found[0]["allowed_dir"]),
                          os.path.realpath(self.tmp))
-        # Restoring a session works and keeps the transcript.
+        # Restoring a session after closing it works and keeps the transcript.
+        manager.close_chat(snapshot["id"])
         restored_snapshot = manager.open_chat({
             "host_id": "local", "workdir": self.tmp,
             "resume_session_id": snapshot["mini_session_id"],
@@ -539,8 +540,70 @@ class ChatFlowTest(SuperAgentBase):
         contents = [e.get("content") for e in restored.transcript
                     if e.get("type") == "message"]
         self.assertIn("hello from superagent", " ".join(contents).lower())
-        manager.close_chat(snapshot["id"])
         manager.close_chat(restored_snapshot["id"])
+
+    def test_session_keeps_running_when_switching_and_reattaches_live_chat(self):
+        started = threading.Event()
+        release = threading.Event()
+
+        def slow(handler, payload):
+            started.set()
+            release.wait(10)
+            handler.stream_scripted({"text": "background reply"})
+
+        self.llm = MockLLM([slow])
+        manager = self.local_manager()
+        first = manager.open_chat({
+            "host_id": "local", "workdir": self.tmp,
+            "options": self.chat_options(),
+        })
+        other = None
+        try:
+            first_chat = manager.get_chat(first["id"])
+            first_chat.send_prompt("keep running")
+            self.assertTrue(started.wait(5))
+            # Adding a host and opening another session must not stop it.
+            manager.upsert_host({
+                "id": "other-host", "kind": "ssh", "name": "Other",
+                "ssh_target": "example@example.com",
+            })
+            other = manager.open_chat({
+                "host_id": "local", "workdir": self.tmp,
+                "options": self.chat_options(),
+            })
+            self.assertNotEqual(other["id"], first["id"])
+            self.assertTrue(first_chat.busy)
+            # Returning to the first session reattaches to its live chat.
+            reattached = manager.open_chat({
+                "host_id": "local", "workdir": self.tmp,
+                "resume_session_id": first["mini_session_id"],
+                "options": {},
+            })
+            self.assertEqual(reattached["id"], first["id"])
+            self.assertTrue(reattached["busy"])
+            release.set()
+            deadline = time.time() + 15
+            while time.time() < deadline:
+                snap = first_chat.snapshot()
+                if (not snap["busy"] and any(
+                        e.get("type") == "message"
+                        and e.get("role") == "assistant"
+                        and e.get("content") == "background reply"
+                        for e in snap["transcript"])):
+                    break
+                time.sleep(0.15)
+            snap = first_chat.snapshot()
+            self.assertFalse(snap["busy"])
+            self.assertTrue(any(
+                e.get("type") == "message"
+                and e.get("role") == "assistant"
+                and e.get("content") == "background reply"
+                for e in snap["transcript"]))
+        finally:
+            release.set()
+            manager.close_chat(first["id"])
+            if other is not None:
+                manager.close_chat(other["id"])
 
     def test_queued_prompts_are_exposed_and_cleared_when_consumed(self):
         started = threading.Event()
@@ -663,6 +726,7 @@ class ChatFlowTest(SuperAgentBase):
             self.assertEqual(assistant[1].get("reasoning"),
                              "second thought before replying")
             # Reload/restore keeps every previous thought readable.
+            manager.close_chat(snapshot["id"])
             restored_snapshot = manager.open_chat({
                 "host_id": "local", "workdir": self.tmp,
                 "resume_session_id": snapshot["mini_session_id"],
@@ -676,8 +740,10 @@ class ChatFlowTest(SuperAgentBase):
                 ["first thought before reading",
                  "second thought before replying"])
         finally:
-            manager.close_chat(snapshot["id"])
-            if restored_snapshot is not None:
+            if snapshot["id"] in manager.chats:
+                manager.close_chat(snapshot["id"])
+            if (restored_snapshot is not None
+                    and restored_snapshot["id"] in manager.chats):
                 manager.close_chat(restored_snapshot["id"])
 
     def test_open_chat_keeps_full_file_access_option(self):

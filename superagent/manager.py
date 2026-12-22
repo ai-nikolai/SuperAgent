@@ -1566,6 +1566,22 @@ class Manager:
             cleaned["max_tokens"] = options.get("max_tokens")
         resume = str(payload.get("resume_session_id")
                      or payload.get("session_id") or "").strip() or None
+        if resume:
+            # Reattach to an already-running live chat instead of spawning a
+            # second mini-code process for the same saved session.
+            with self._lock:
+                live = None
+                for existing in self.chats.values():
+                    if (existing.closed or existing.host_id != host_id
+                            or existing.mini_session_id != resume):
+                        continue
+                    status = (existing.transport or {}).get("status")
+                    if (existing.connected or existing.busy
+                            or status in ("connecting", "reconnecting")):
+                        live = existing
+                        break
+            if live is not None:
+                return live.snapshot()
         provider_id = str(payload.get("provider_id") or "").strip() or None
         if not provider_id and resume:
             with self._lock:
