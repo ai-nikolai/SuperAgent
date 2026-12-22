@@ -2903,7 +2903,7 @@ function handleProtocolEvent(event) {
   }
   if (type === "assistant.message") {
     const content = event.content || "";
-    const reasoning = chat.streaming && chat.streaming.reasoning ? chat.streaming.reasoning : null;
+    const reasoning = event.reasoning_content || (chat.streaming && chat.streaming.reasoning) || null;
     appendAssistantMessage(chat, content, reasoning);
     chat.streaming = { active: false, content: "", reasoning: "" };
     chat.status = null;
@@ -2911,6 +2911,11 @@ function handleProtocolEvent(event) {
     return;
   }
   if (type === "tool.start") {
+    if (chat.streaming && (chat.streaming.content || chat.streaming.reasoning)) {
+      appendAssistantMessage(chat, chat.streaming.content || "", chat.streaming.reasoning || null);
+      chat.streaming = { active: false, content: "", reasoning: "" };
+      chat.status = null;
+    }
     chat.transcript.push({
       id: localEntryId(), type: "tool",
       call_id: event.call_id || localEntryId(),
