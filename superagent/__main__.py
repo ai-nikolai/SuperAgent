@@ -64,6 +64,16 @@ def _pid_alive(pid):
         return False
 
 
+def _relaunch_env():
+    """Environment for a re-exec that must extract a fresh PyInstaller bundle."""
+    env = dict(os.environ)
+    for key in list(env):
+        if (key.startswith("_PYI_") or key.startswith("_MEI")
+                or key == "PYINSTALLER_RESET_ENVIRONMENT"):
+            env.pop(key, None)
+    return env
+
+
 def _wait_for_pid(pid):
     """Wait until the shell/window process ``pid`` exits."""
     while True:
@@ -209,7 +219,7 @@ def main(argv=None):
             # survive exec; start a fresh window on the same URL.
             command = base + common + ["--shell", args.shell]
         try:
-            os.execve(command[0], command, dict(os.environ))
+            os.execve(command[0], command, _relaunch_env())
         except Exception as exc:  # noqa: BLE001
             sys.stderr.write(
                 f"SuperAgent: could not relaunch after update: {exc}\n")

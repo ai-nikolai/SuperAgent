@@ -203,6 +203,25 @@ class HostBuilderTest(SuperAgentBase):
         self.assertIn("--verbose", args)
         self.assertIn("predict-files", args)
 
+    def test_relaunch_env_drops_stale_pyinstaller_extraction_vars(self):
+        from superagent import __main__ as main_mod
+        old_env = dict(os.environ)
+        try:
+            os.environ["_PYI_ARCHIVE_FILE"] = "/Applications/SuperAgent.app/Contents/MacOS/SuperAgent"
+            os.environ["_PYI_APPLICATION_HOME_DIR"] = "/tmp/_MEIold"
+            os.environ["_PYI_PARENT_PROCESS_LEVEL"] = "1"
+            os.environ["_MEIPASS2"] = "/tmp/_MEIold"
+            os.environ["KEEP_ME"] = "yes"
+            env = main_mod._relaunch_env()
+            self.assertNotIn("_PYI_ARCHIVE_FILE", env)
+            self.assertNotIn("_PYI_APPLICATION_HOME_DIR", env)
+            self.assertNotIn("_PYI_PARENT_PROCESS_LEVEL", env)
+            self.assertNotIn("_MEIPASS2", env)
+            self.assertEqual(env.get("KEEP_ME"), "yes")
+        finally:
+            os.environ.clear()
+            os.environ.update(old_env)
+
     def test_local_and_remote_paths_include_common_tool_directories(self):
         env = hosts_mod._local_env(
             {"id": "local", "kind": "local",
