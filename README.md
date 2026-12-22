@@ -279,7 +279,8 @@ on every push, pull request and manual dispatch:
    choices/inputs for other prompts). **Always allow <tool> this session**
    approves only that tool for the rest of the session (never persisted and
    never a blanket Sudo/Ask-permission change); destructive DENY-tier commands
-   are still refused.
+   are still refused. Git commands always ask for confirmation, even in sudo
+   mode.
 4. Use the **Context** drawer for the plan/goal, todo list, background tasks,
    token usage, context-window occupancy and a context breakdown by category
    (system prompt, skill.md files, user prompts, assistant messages, tool-call
@@ -353,7 +354,11 @@ session with `--restore-session`.
 Environment variables for a host (e.g. `MINI_CODE_API_KEY`) live in
 `~/.config/superagent/config.json` under the host's `environment` mapping;
 they are exported on the remote command line / passed in the local process
-environment and are not returned by the API.
+environment and are not returned by the API. By default SuperAgent also
+augments `PATH` with common tool locations (`~/.local/bin`, `~/.cargo/bin`,
+`/opt/homebrew/bin`, `/usr/local/bin`, `/opt/local/bin`, etc.) for both local
+and SSH sessions, so GUI-launched apps can find tools like git, node and
+Homebrew utilities.
 
 ## Architecture
 

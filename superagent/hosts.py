@@ -37,6 +37,39 @@ WORKDIR_PLACEHOLDER = "__SUPERAGENT_WORKDIR__"
 _MARKER_MINI_CODE = "mini-code"
 _MARKER_NONE = "NONE"
 
+# Common tool locations that GUI-launched macOS apps (and minimal remote
+# non-interactive shells) do not inherit from a login shell.
+_DEFAULT_PATH_ENTRIES = (
+    "~/.local/bin",
+    "~/bin",
+    "~/.cargo/bin",
+    "~/.pyenv/shims",
+    "/opt/homebrew/bin",
+    "/opt/homebrew/sbin",
+    "/usr/local/bin",
+    "/usr/local/sbin",
+    "/opt/local/bin",
+    "/opt/local/sbin",
+)
+_REMOTE_PATH_EXPORT = (
+    'export PATH="$HOME/.local/bin:$HOME/bin:$HOME/.cargo/bin:'
+    '$HOME/.pyenv/shims:/opt/homebrew/bin:/opt/homebrew/sbin:'
+    '/usr/local/bin:/usr/local/sbin:/opt/local/bin:/opt/local/sbin:$PATH"'
+)
+
+
+def _augment_path(path_value=None):
+    """Append common tool directories to PATH without replacing existing ones."""
+    entries = [entry for entry in str(path_value or "").split(os.pathsep)
+               if entry]
+    seen = set(entries)
+    for entry in _DEFAULT_PATH_ENTRIES:
+        value = os.path.expanduser(entry)
+        if value not in seen:
+            entries.append(value)
+            seen.add(value)
+    return os.pathsep.join(entries)
+
 
 class HostError(RuntimeError):
     """A host configuration, connection or remote bootstrap failure."""
@@ -257,7 +290,9 @@ def _python_usable(path, min_version=(3, 10)):
 def pick_local_python(host=None):
     configured = str((host or {}).get("python") or "").strip()
     if configured:
-        resolved = shutil.which(os.path.expanduser(configured)) or configured
+        resolved = shutil.which(
+            os.path.expanduser(configured),
+            path=_augment_path(os.environ.get("PATH", ""))) or configured
         return resolved
     if sys.version_info >= (3, 10):
         return sys.executable
@@ -340,7 +375,8 @@ def resolve_local_invocation(host, config=None):
                 os.pathsep + os.environ["PYTHONPATH"]
                 if os.environ.get("PYTHONPATH") else "")
         return [python, "-m", "mini_code_cli"], env
-    found = shutil.which("mini-code")
+    found = shutil.which(
+        "mini-code", path=_augment_path(os.environ.get("PATH", "")))
     if found:
         return [found], env
     # Last resort: let Python report a helpful ModuleNotFoundError if the
@@ -354,6 +390,7 @@ def _local_env(host, config):
     env["PYTHONIOENCODING"] = "utf-8"
     env.update({str(k): str(v)
                 for k, v in (host.get("environment") or {}).items()})
+    env["PATH"] = _augment_path(env.get("PATH", ""))
     command, extra = resolve_local_invocation(host, config)
     if extra.get("PYTHONPATH"):
         existing = env.get("PYTHONPATH")
@@ -496,7 +533,7 @@ def _probe_script(host):
     else:
         pythons = "python3 python3.13 python3.12 python3.11 python3.10"
     return "\n".join([
-        'export PATH="$HOME/.local/bin:/usr/local/bin:$PATH"',
+        _REMOTE_PATH_EXPORT,
         'if command -v mini-code >/dev/null 2>&1; then echo mini-code; exit 0; fi',
         f"for py in {pythons}; do",
         '  if [ -x "$py" ] || command -v "$py" >/dev/null 2>&1; then',
@@ -594,7 +631,7 @@ def _remote_script(host, spec, workdir, mc_args):
     lines = [
         f"WD={expr}",
         'cd "$WD" || exit 1',
-        'export PATH="$HOME/.local/bin:/usr/local/bin:$PATH"',
+        _REMOTE_PATH_EXPORT,
     ]
     env_prefix = _remote_env_prefix(host)
     if env_prefix:
@@ -661,7 +698,9 @@ def probe_host(host, config, timeout=20):
             if os.path.sep in executable:
                 if not os.path.isfile(executable):
                     return {"ok": False, "detail": f"interpreter not found: {executable}"}
-            elif shutil.which(executable) is None:
+            elif shutil.which(
+                    executable,
+                    path=_augment_path(os.environ.get("PATH", ""))) is None:
                 return {"ok": False, "detail": f"command not found: {executable}"}
             command = " ".join(shlex.quote(x) for x in argv)
             result = subprocess.run(
@@ -679,7 +718,7 @@ def probe_host(host, config, timeout=20):
             script = "\n".join([
                 f"WD={remote_workdir_expr(workdir)}",
                 'cd "$WD" || exit 1',
-                'export PATH="$HOME/.local/bin:/usr/local/bin:$PATH"',
+                _REMOTE_PATH_EXPORT,
                 f"exec {remote_spec_command(spec, host, ['--help'])}",
             ])
             result = _ssh_run(host, script, timeout=timeout)

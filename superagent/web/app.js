@@ -1728,7 +1728,7 @@ const SETTING_META = {
   "full-file-access": { label: "Full File Access Mode", help: "Allow file tools and shell working directories to access paths outside --allowed-dir (useful on SSH hosts). Shell safety and permission prompts still apply." },
   "enable-subagents": { label: "Sub-agents", help: "Expose built-in sub-agent tools that delegate work to nested sessions." },
   "enable-skills": { label: "Skills", help: "Expose .mini skills tools, including run_skill (Python execution in the skill directory)." },
-  "sudo": { label: "Sudo mode", help: "Skip permission prompts for non-destructive tool calls. DENY-tier commands are still blocked." },
+  "sudo": { label: "Sudo mode", help: "Skip permission prompts for non-destructive tool calls. DENY-tier commands are still blocked, and git commands still ask for confirmation." },
   "ask-permission": { label: "Ask permission", help: "Ask for approval before every tool call." },
   "background": { label: "Background tasks", help: "Allow long-running shell commands and sub-agents via the background tool." },
   "tool-timeout": { label: "Tool timeout (seconds)", help: "Wall-clock limit for a single tool call.", numeric: true, min: 0 },
