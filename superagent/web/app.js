@@ -314,6 +314,8 @@ const store = {
   drawerTab: "overview",
   theme: localStorage.getItem("sa.theme") || "auto",
   stickBottom: true,
+  hasNewBelow: false,
+  transcriptScrollTop: 0,
   openTools: new Set(),
   collapsedHosts: savedCollapsedHosts(),
   pendingDraft: null,
@@ -335,7 +337,7 @@ function cacheEls() {
     "chat-title", "chat-meta", "context-meter", "context-fill",
     "context-percent", "drawer-toggle",
     "update-btn", "update-btn-text", "theme-toggle", "transport-banner",
-    "transcript", "workings-line", "composer", "composer-input", "composer-status",
+    "transcript", "jump-latest", "workings-line", "composer", "composer-input", "composer-status",
     "composer-provider-select", "composer-provider-refresh",
     "queue-btn", "stop-btn", "send-btn",
     "pending-host", "drawer", "drawer-tabs", "drawer-refresh", "drawer-close",
@@ -597,6 +599,7 @@ function renderHeader() {
   if (state.model) bits.push(`<span>${escapeHtml(state.model)}</span>`);
   if (chat.workdir) bits.push(`<span title="${escapeHtml(chat.workdir)}">${escapeHtml(collapse(chat.workdir, 42))}</span>`);
   if (state.permissions && state.permissions !== "auto") bits.push(`<span>${escapeHtml(state.permissions)}</span>`);
+  if (state.full_file_access) bits.push("<span>full file access</span>");
   els["chat-meta"].innerHTML = bits.join('<span class="sep">·</span>');
   els["drawer-toggle"].disabled = false;
   els["settings-btn"].disabled = false;
@@ -985,14 +988,26 @@ function renderEntry(entry, displayMode = "normal") {
   return "";
 }
 
-function renderTranscript({ forceScroll = false } = {}) {
+function updateJumpLatest() {
+  const btn = els["jump-latest"];
+  if (!btn) return;
+  const show = !!store.chat && !store.showHome && !store.stickBottom && store.hasNewBelow;
+  btn.classList.toggle("hidden", !show);
+  btn.inert = !show;
+}
+
+function renderTranscript({ forceScroll = false, newContent = false } = {}) {
   const t = els["transcript"];
   const wasStick = forceScroll || store.stickBottom;
+  if (forceScroll) store.stickBottom = true;
   const oldTop = t.scrollTop;
   const chat = store.chat;
   if (!chat) {
     t.innerHTML = emptyLandingHtml();
     store.stickBottom = true;
+    store.hasNewBelow = false;
+    store.transcriptScrollTop = 0;
+    updateJumpLatest();
     return;
   }
   const entries = chat.transcript || [];
@@ -1006,9 +1021,13 @@ function renderTranscript({ forceScroll = false } = {}) {
   if (wasStick) {
     t.scrollTop = t.scrollHeight;
     store.stickBottom = true;
+    store.hasNewBelow = false;
   } else {
     t.scrollTop = oldTop;
+    if (newContent) store.hasNewBelow = true;
   }
+  store.transcriptScrollTop = t.scrollTop;
+  updateJumpLatest();
 }
 
 function collapsedWorkingText(chat) {
@@ -1055,7 +1074,7 @@ function renderWorkingsLine() {
 function updateStreamingDom() {
   const t = els["transcript"];
   const chat = store.chat;
-  if (!t || !chat) { renderWorkingsLine(); return; }
+  if (!t || !chat) { renderWorkingsLine(); updateJumpLatest(); return; }
   const content = (chat.streaming && chat.streaming.content) || "";
   const reasoning = (chat.streaming && chat.streaming.reasoning) || "";
   const status = chat.status || {};
@@ -1066,6 +1085,7 @@ function updateStreamingDom() {
   if (!hasContent && !thinking) {
     if (node) node.remove();
     renderWorkingsLine();
+    updateJumpLatest();
     return;
   }
   const wasStick = store.stickBottom;
@@ -1103,8 +1123,12 @@ function updateStreamingDom() {
   } else {
     activity.classList.add("hidden");
   }
-  if (wasStick) t.scrollTop = t.scrollHeight;
+  if (wasStick) {
+    t.scrollTop = t.scrollHeight;
+    store.transcriptScrollTop = t.scrollTop;
+  }
   renderWorkingsLine();
+  updateJumpLatest();
 }
 
 // ---------------------------------------------------------------------------
@@ -1283,6 +1307,7 @@ function renderDrawerOverview(chat, state) {
   const host = hostById(chat.host_id);
   const flags = [];
   if (state.shell_enabled) flags.push("shell");
+  if (state.full_file_access) flags.push("full file access");
   if (state.auto_mode) flags.push("auto");
   if (state.plan_mode) flags.push(`plan:${state.plan_strategy || ""}`);
   if (state.subagents_enabled) flags.push("subagents");
@@ -1498,6 +1523,7 @@ function openNewChatModal(prefill = {}) {
     : (host.workdir || "~"));
   const toggleDefs = [
     ["enable_shell", "Shell execution", "run shell commands"],
+    ["full_file_access", "Full File Access Mode", "allow paths outside the workdir"],
     ["auto_mode", "Auto mode", "continue through tool steps"],
     ["plan", "Plan mode", "goal + plan tracking"],
     ["ask_permission", "Ask permission", "confirm every tool call"],
@@ -1531,7 +1557,7 @@ function openNewChatModal(prefill = {}) {
       <label for="nc-workdir">Working directory</label>
       <input id="nc-workdir" class="input mono" list="nc-workdirs" value="${escapeHtml(workdir)}" placeholder="${host.kind === "ssh" ? "/home/you/project" : "/path/to/project"}">
       <datalist id="nc-workdirs">${recent.map((dir) => `<option value="${escapeHtml(dir)}"></option>`).join("")}</datalist>
-      <div class="help">mini-code’s filesystem sandbox and shell start here.${host.kind === "ssh" ? " Use a path on the remote machine." : ""}</div>
+      <div class="help">mini-code’s working directory and default sandbox root.${host.kind === "ssh" ? " Use a path on the remote machine." : ""} Enable Full File Access Mode to work outside it.</div>
     </div>
     <div class="modal-section">
       <span class="field-label">Session options</span>
@@ -1583,7 +1609,7 @@ function openNewChatModal(prefill = {}) {
     const workdirInput = $("#nc-workdir");
     workdirInput.placeholder = ssh ? "/home/you/project" : "/path/to/project";
     const help = workdirInput.parentElement.querySelector(".help");
-    if (help) help.textContent = "mini-code’s filesystem sandbox and shell start here." + (ssh ? " Use a path on the remote machine." : "");
+    if (help) help.textContent = "mini-code’s working directory and default sandbox root." + (ssh ? " Use a path on the remote machine." : "") + " Enable Full File Access Mode to work outside it.";
     if (ssh && chosen.workdir && !workdirInput.value.trim()) workdirInput.value = chosen.workdir;
   });
   $("#nc-refresh-providers").addEventListener("click", async () => {
@@ -1699,6 +1725,7 @@ const SETTING_META = {
     },
   },
   "enable-shell": { label: "Shell execution", help: "Allow run_shell_command. Destructive commands are still refused and risky ones ask for confirmation." },
+  "full-file-access": { label: "Full File Access Mode", help: "Allow file tools and shell working directories to access paths outside --allowed-dir (useful on SSH hosts). Shell safety and permission prompts still apply." },
   "enable-subagents": { label: "Sub-agents", help: "Expose built-in sub-agent tools that delegate work to nested sessions." },
   "enable-skills": { label: "Skills", help: "Expose .mini skills tools, including run_skill (Python execution in the skill directory)." },
   "sudo": { label: "Sudo mode", help: "Skip permission prompts for non-destructive tool calls. DENY-tier commands are still blocked." },
@@ -2695,6 +2722,8 @@ function detachChat() {
   store.sseDown = false;
   store.openTools = new Set();
   store.pendingCommand = null;
+  store.hasNewBelow = false;
+  store.transcriptScrollTop = 0;
   localStorage.removeItem("sa.chat");
   updateRefreshTimer();
   renderAll();
@@ -2708,6 +2737,8 @@ function applySnapshot(snapshot) {
   store.pendingCommand = null;
   localStorage.setItem("sa.chat", snapshot.id);
   store.stickBottom = true;
+  store.hasNewBelow = false;
+  store.transcriptScrollTop = 0;
   if (snapshot.host_id && snapshot.host_id !== store.activeHostId) {
     store.activeHostId = snapshot.host_id;
     localStorage.setItem("sa.host", snapshot.host_id);
@@ -2755,7 +2786,7 @@ function connectEvents(chatId) {
       localStorage.setItem("sa.chat", chat.id);
       renderHeader(); renderTransportBanner(); renderPending(); renderComposer();
       renderComposerProvider(); renderDrawer();
-      renderTranscript({ forceScroll: wasStick });
+      renderTranscript({ forceScroll: wasStick, newContent: !wasStick });
       return;
     }
     handleProtocolEvent(event);
@@ -2831,7 +2862,7 @@ function handleProtocolEvent(event) {
       if (!chat.title || chat.title === "New session") chat.title = collapse(content, 70);
       renderHeader();
     }
-    renderTranscript();
+    renderTranscript({ newContent: true });
     return;
   }
   if (type === "paused") {
@@ -2858,6 +2889,7 @@ function handleProtocolEvent(event) {
   if (type === "assistant.delta") {
     chat.streaming.active = true;
     chat.streaming.content = (chat.streaming.content || "") + (event.text || "");
+    if (!store.stickBottom) store.hasNewBelow = true;
     updateStreamingDom();
     renderComposer();
     return;
@@ -2865,6 +2897,7 @@ function handleProtocolEvent(event) {
   if (type === "reasoning.delta") {
     chat.streaming.active = true;
     chat.streaming.reasoning = (chat.streaming.reasoning || "") + (event.text || "");
+    if (!store.stickBottom) store.hasNewBelow = true;
     updateStreamingDom();
     return;
   }
@@ -2874,7 +2907,7 @@ function handleProtocolEvent(event) {
     appendAssistantMessage(chat, content, reasoning);
     chat.streaming = { active: false, content: "", reasoning: "" };
     chat.status = null;
-    renderTranscript();
+    renderTranscript({ newContent: true });
     return;
   }
   if (type === "tool.start") {
@@ -2886,7 +2919,7 @@ function handleProtocolEvent(event) {
       status: "running", result: "",
       created_at: Date.now() / 1000,
     });
-    renderTranscript();
+    renderTranscript({ newContent: true });
     return;
   }
   if (type === "tool.end") {
@@ -2903,7 +2936,7 @@ function handleProtocolEvent(event) {
     entry.status = event.cancelled ? "cancelled" : (event.ok ? "ok" : "error");
     entry.result = event.result == null ? "" : String(event.result);
     entry.duration = event.duration;
-    renderTranscript();
+    renderTranscript({ newContent: true });
     return;
   }
   if (["permission.request", "choice.request", "input.request"].includes(type)) {
@@ -2939,14 +2972,14 @@ function handleProtocolEvent(event) {
         store.pendingCommand.entryId = entry.id;
       }
       for (const line of message.split("\n")) entry.lines.push(line);
-      renderTranscript();
+      renderTranscript({ newContent: true });
       return;
     }
     if (!(level === "info" && isNoisyInfo(message))) {
       chat.logs = (chat.logs || []).concat([{ level, message }]).slice(-300);
       if (store.drawerOpen) renderDrawer();
     }
-    if (maybeNotice(chat, level, message)) renderTranscript();
+    if (maybeNotice(chat, level, message)) renderTranscript({ newContent: true });
     return;
   }
   if (type === "panel") {
@@ -2955,7 +2988,7 @@ function handleProtocolEvent(event) {
       panel: event.panel || "box", title: event.title || "",
       lines: event.lines || [], created_at: Date.now() / 1000,
     });
-    renderTranscript();
+    renderTranscript({ newContent: true });
     return;
   }
   if (type === "usage") {
@@ -2971,17 +3004,19 @@ function handleProtocolEvent(event) {
   }
   if (type === "turn.end") {
     const cancelled = !!event.cancelled;
+    let addedMessage = false;
     if (chat.streaming && (chat.streaming.content || chat.streaming.reasoning)) {
       appendAssistantMessage(chat, chat.streaming.content || "", chat.streaming.reasoning || null);
       const last = chat.transcript[chat.transcript.length - 1];
       if (last && last.type === "message") last.interrupted = true;
+      addedMessage = true;
     }
     chat.streaming = { active: false, content: "", reasoning: "" };
     chat.busy = false;
     chat.paused = false;
     chat.status = null;
     chat.pending = [];
-    renderTranscript();
+    renderTranscript({ newContent: addedMessage });
     renderPending();
     renderComposer();
     refreshSessionsSafe();
@@ -2993,7 +3028,7 @@ function handleProtocolEvent(event) {
       id: localEntryId(), type: "notice", level: "error",
       message: String(event.message || "protocol error"), created_at: Date.now() / 1000,
     });
-    renderTranscript();
+    renderTranscript({ newContent: true });
     return;
   }
   if (type === "history.list") {
@@ -3007,7 +3042,7 @@ function handleProtocolEvent(event) {
       title: event.title || "Conversation history", lines,
       created_at: Date.now() / 1000,
     });
-    renderTranscript();
+    renderTranscript({ newContent: true });
     return;
   }
   if (type === "history.detail") {
@@ -3021,7 +3056,7 @@ function handleProtocolEvent(event) {
       id: localEntryId(), type: "panel", panel: "box",
       title: "History detail", lines, created_at: Date.now() / 1000,
     });
-    renderTranscript();
+    renderTranscript({ newContent: true });
     return;
   }
   if (type === "tool.detail") {
@@ -3034,7 +3069,7 @@ function handleProtocolEvent(event) {
       result, created_at: Date.now() / 1000,
     });
     store.pendingCommand = null;
-    renderTranscript();
+    renderTranscript({ newContent: true });
     return;
   }
   if (type === "shutdown") {
@@ -3180,7 +3215,7 @@ async function sendPromptText(text) {
       chat.title = collapse(trimmedSlash, 70);
       renderHeader();
     }
-    renderTranscript();
+    renderTranscript({ newContent: true });
   }
   try {
     await api.prompt(chat.id, text);
@@ -3693,7 +3728,28 @@ function bindEvents() {
   });
   els["transcript"].addEventListener("scroll", () => {
     const t = els["transcript"];
-    store.stickBottom = t.scrollHeight - t.scrollTop - t.clientHeight < 90;
+    const top = t.scrollTop;
+    const previous = store.transcriptScrollTop;
+    const movedUp = top < previous - 0.5;
+    const distance = t.scrollHeight - top - t.clientHeight;
+    store.transcriptScrollTop = top;
+    if (movedUp) {
+      store.stickBottom = false;
+    } else if (distance <= 8) {
+      store.stickBottom = true;
+      store.hasNewBelow = false;
+    } else if (store.stickBottom) {
+      store.stickBottom = false;
+    }
+    updateJumpLatest();
+  });
+  els["jump-latest"].addEventListener("click", () => {
+    const t = els["transcript"];
+    store.stickBottom = true;
+    store.hasNewBelow = false;
+    t.scrollTop = t.scrollHeight;
+    store.transcriptScrollTop = t.scrollTop;
+    updateJumpLatest();
   });
   els["pending-host"].addEventListener("click", (e) => {
     const btn = e.target.closest("[data-respond]");

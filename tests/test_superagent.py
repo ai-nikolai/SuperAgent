@@ -184,7 +184,8 @@ class HostBuilderTest(SuperAgentBase):
         args = hosts_mod.build_mc_args(
             "/tmp/project", resume_session="sid",
             options={"ask_permission": True, "enable_shell": True,
-                     "plan": True, "auto_mode": True, "model": "m",
+                     "full_file_access": True, "plan": True,
+                     "auto_mode": True, "model": "m",
                      "url": "http://x", "extra_args": "--verbose"},
             host={"extra_args": "--compaction-strategy predict-files"})
         self.assertEqual(args[:4],
@@ -192,6 +193,7 @@ class HostBuilderTest(SuperAgentBase):
                           "--restore-session"])
         self.assertIn("--ask-permission", args)
         self.assertIn("--enable-shell", args)
+        self.assertIn("--full-file-access", args)
         self.assertIn("--plan", args)
         self.assertIn("--auto-mode", args)
         self.assertIn("--verbose", args)
@@ -458,8 +460,9 @@ class ChatFlowTest(SuperAgentBase):
                 "model", "url", "api-key", "temperature", "max-tokens",
                 "max-context-tokens", "plan", "plan-strategy",
                 "strict-verify", "allow-nudge", "nudge-limit",
-                "compaction-strategy", "enable-shell", "enable-subagents",
-                "enable-skills", "sudo", "ask-permission", "background",
+                "compaction-strategy", "enable-shell", "full-file-access",
+                "enable-subagents", "enable-skills", "sudo",
+                "ask-permission", "background",
                 "tool-timeout", "llm-timeout", "display-mode",
                 "runtime-strategy", "dynamic-todo-tracking", "auto-mode",
                 "scratchpad"):
@@ -481,8 +484,10 @@ class ChatFlowTest(SuperAgentBase):
             "plan-strategy": "open-plan",
             "runtime-strategy": "prompt-change-plan",
             "max-context-tokens": "50000",
+            "full-file-access": "on",
         })
         self.assertTrue(result["ok"])
+        self.assertTrue(result["state"]["full_file_access"])
         by_name = {row["name"]: row for row in chat.get_settings()}
         self.assertEqual(by_name["compaction-strategy"]["value"],
                          "predict-files")
@@ -491,6 +496,7 @@ class ChatFlowTest(SuperAgentBase):
                          "prompt-change-plan")
         self.assertEqual(by_name["max-context-tokens"]["value"], "50000")
         self.assertEqual(by_name["display-mode"]["value"], "collapsed")
+        self.assertEqual(by_name["full-file-access"]["value"], "on")
         self.assertEqual(result["state"]["display_mode"], "collapsed")
         # Session listing includes workdir metadata for restoring.
         sessions = manager.list_sessions("local", self.tmp)
@@ -512,6 +518,21 @@ class ChatFlowTest(SuperAgentBase):
         self.assertIn("hello from superagent", " ".join(contents).lower())
         manager.close_chat(snapshot["id"])
         manager.close_chat(restored_snapshot["id"])
+
+    def test_open_chat_keeps_full_file_access_option(self):
+        self.llm = MockLLM([{"text": "ok"}])
+        manager = self.local_manager()
+        snapshot = manager.open_chat({
+            "host_id": "local", "workdir": self.tmp,
+            "options": self.chat_options(full_file_access=True),
+        })
+        try:
+            self.assertTrue(snapshot["options"]["full_file_access"])
+            self.assertTrue(snapshot["state"]["full_file_access"])
+            prompt = snapshot["state"].get("model")
+            self.assertTrue(prompt)
+        finally:
+            manager.close_chat(snapshot["id"])
 
     def test_settings_save_pauses_and_resumes_busy_turn(self):
         self.llm = MockLLM([
