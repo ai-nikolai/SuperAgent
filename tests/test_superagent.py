@@ -542,6 +542,29 @@ class ChatFlowTest(SuperAgentBase):
         manager.close_chat(snapshot["id"])
         manager.close_chat(restored_snapshot["id"])
 
+    def test_session_state_lists_available_skills(self):
+        skill_dir = os.path.join(self.tmp, ".mini", "demo")
+        os.makedirs(skill_dir)
+        with open(os.path.join(skill_dir, "skill.md"), "w",
+                  encoding="utf-8") as handle:
+            handle.write("# Demo Skill\n\nSummary: Does demo things.\n")
+        self.llm = MockLLM([{"text": "ok"}])
+        manager = self.local_manager()
+        snapshot = manager.open_chat({
+            "host_id": "local", "workdir": self.tmp,
+            "options": self.chat_options(skills=True),
+        })
+        try:
+            self.assertTrue(snapshot["state"]["skills_enabled"])
+            self.assertEqual(snapshot["state"]["skills"], [{
+                "name": "demo",
+                "title": "Demo Skill",
+                "description": "Does demo things.",
+                "scripts": [],
+            }])
+        finally:
+            manager.close_chat(snapshot["id"])
+
     def test_previous_thoughts_are_kept_per_step_and_after_restore(self):
         target = os.path.join(self.tmp, "thoughts.txt")
         with open(target, "w", encoding="utf-8") as handle:

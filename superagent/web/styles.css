@@ -676,6 +676,13 @@ button { cursor: pointer; }
 .task-pill.ok { background: var(--ok-soft); color: var(--ok); }
 .task-pill.error { background: var(--danger-soft); color: var(--danger); }
 .task-meta { font-size: 11px; color: var(--muted); margin-top: 4px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.skill-item { border: 1px solid var(--border); border-radius: 9px; padding: 8px 10px; margin-bottom: 7px; background: var(--panel); }
+.skill-item:last-child { margin-bottom: 0; }
+.skill-head { display: flex; align-items: baseline; gap: 7px; min-width: 0; }
+.skill-name { font-family: var(--font-mono); font-size: 11.8px; font-weight: 650; color: var(--text); overflow-wrap: anywhere; }
+.skill-title { font-size: 11px; color: var(--muted); overflow-wrap: anywhere; }
+.skill-desc { font-size: 11.8px; color: var(--text-soft); margin-top: 4px; line-height: 1.45; overflow-wrap: anywhere; }
+.skill-scripts { font-family: var(--font-mono); font-size: 10.5px; color: var(--faint); margin-top: 5px; overflow-wrap: anywhere; }
 .empty-drawer { color: var(--faint); font-size: 12.5px; text-align: center; padding: 26px 10px; }
 
 /* ---------- modals ---------- */
