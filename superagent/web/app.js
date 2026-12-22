@@ -1268,9 +1268,41 @@ function contextBreakdownLabel(key) {
   return CONTEXT_BREAKDOWN_LABELS[key] || key;
 }
 
-function renderContextBreakdown(ctx) {
-  const breakdown = ctx && ctx.breakdown && typeof ctx.breakdown === "object" ? ctx.breakdown : null;
-  if (!breakdown) return `<div class="ctx-breakdown-empty">Detailed context breakdown is unavailable. Update mini-code to see what occupies the context window.</div>`;
+function estimateTranscriptBreakdown(chat, ctx) {
+  const tokens = (text) => text ? Math.ceil(String(text).length / 4) : 0;
+  const totals = {};
+  const add = (key, value) => {
+    if (!key || value <= 0) return;
+    totals[key] = (totals[key] || 0) + value;
+  };
+  for (const entry of (chat && chat.transcript) || []) {
+    if (!entry) continue;
+    if (entry.type === "message") {
+      if (entry.role === "user") add("user messages", tokens(entry.content) + 4);
+      else if (entry.role === "assistant") {
+        add("assistant messages", tokens(entry.content) + 4);
+        add("reasoning", tokens(entry.reasoning));
+      }
+    } else if (entry.type === "tool") {
+      let params = "";
+      try { params = JSON.stringify(entry.params || {}); }
+      catch { params = String(entry.params || ""); }
+      add("tool calls", tokens(params));
+      add(`tool output: ${entry.name || "tool"}`, tokens(entry.result));
+    }
+  }
+  const known = Object.values(totals).reduce((sum, value) => sum + value, 0);
+  const projected = Number((ctx && ctx.projected_tokens) || 0);
+  if (projected > known) {
+    add("request overhead", projected - known);
+  }
+  return totals;
+}
+
+function renderContextBreakdown(ctx, chat) {
+  const nativeBreakdown = ctx && ctx.breakdown && typeof ctx.breakdown === "object" ? ctx.breakdown : null;
+  const estimated = !nativeBreakdown;
+  const breakdown = nativeBreakdown || estimateTranscriptBreakdown(chat, ctx);
   const entries = Object.entries(breakdown).filter(([, value]) => Number(value) > 0);
   if (!entries.length) return `<div class="ctx-breakdown-empty">No transcript content in the context yet.</div>`;
   const sum = entries.reduce((total, [, value]) => total + (Number(value) || 0), 0);
@@ -1297,6 +1329,7 @@ function renderContextBreakdown(ctx) {
     <div class="ctx-breakdown-head"><span>Category</span><span>Tokens · % used</span></div>
     ${fixed.map(renderRow).join("")}
     ${tools.length ? `<div class="ctx-breakdown-subtitle">Tool output by tool</div>${tools.map(renderRow).join("")}` : ""}
+    ${estimated ? `<div class="ctx-breakdown-empty">Estimated locally from this session's transcript.</div>` : ""}
   </div>`;
 }
 
@@ -1361,7 +1394,7 @@ function renderDrawerOverview(chat, state) {
     </div>
     <div class="dcard">
       <div class="dcard-title">Context breakdown</div>
-      ${renderContextBreakdown(ctx)}
+      ${renderContextBreakdown(ctx, chat)}
     </div>
     ${logsHtml}`;
 }
