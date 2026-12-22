@@ -1792,7 +1792,7 @@ const SETTING_META = {
   "sudo": { label: "Sudo mode", help: "Skip permission prompts for non-destructive tool calls. DENY-tier commands are still blocked, and git commands still ask for confirmation." },
   "ask-permission": { label: "Ask permission", help: "Ask for approval before every tool call." },
   "background": { label: "Background tasks", help: "Allow long-running shell commands and sub-agents via the background tool." },
-  "tool-timeout": { label: "Tool timeout (seconds)", help: "Wall-clock limit for a single tool call.", numeric: true, min: 0 },
+  "tool-timeout": { label: "Tool timeout (seconds)", help: "Wall-clock limit for a single tool call. When a shell command times out, mini-code offers to raise this through 300s and 600s (capped at 600s).", numeric: true, min: 0 },
   "llm-timeout": { label: "LLM timeout (seconds)", help: "HTTP timeout for model server requests.", numeric: true, min: 0 },
   "display-mode": {
     label: "Display mode",

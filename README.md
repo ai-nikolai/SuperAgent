@@ -280,7 +280,8 @@ on every push, pull request and manual dispatch:
    approves only that tool for the rest of the session (never persisted and
    never a blanket Sudo/Ask-permission change); destructive DENY-tier commands
    are still refused. Git commands always ask for confirmation, even in sudo
-   mode.
+   mode. When a shell command times out, a choice card offers to raise the shell
+   timeout to the next step (120s → 300s → 600s, capped at 600s) and retry.
 4. Use the **Context** drawer for the plan/goal, todo list, background tasks,
    token usage, context-window occupancy and a context breakdown by category
    (system prompt, skill.md files, user prompts, assistant messages, tool-call
