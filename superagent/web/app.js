@@ -282,6 +282,7 @@ const SLASH_COMMANDS = [
   ["/plan", "open the plan panel"],
   ["/todo", "open the todo list panel"],
   ["/context", "open the context breakdown panel"],
+  ["/skills", "show skills available to this session"],
   ["/background", "open background tasks"],
   ["/history", "open recorded conversation turns"],
   ["/expand", "show tool call detail"],
@@ -1249,6 +1250,7 @@ function renderDrawer() {
   if (store.drawerTab === "overview") body.innerHTML = renderDrawerOverview(chat, state);
   else if (store.drawerTab === "plan") body.innerHTML = renderDrawerPlan(state);
   else if (store.drawerTab === "todos") body.innerHTML = renderDrawerTodos(state);
+  else if (store.drawerTab === "skills") body.innerHTML = renderDrawerSkills(chat, state);
   else body.innerHTML = renderDrawerTasks(chat, state);
 }
 
@@ -1346,7 +1348,10 @@ function renderDrawerOverview(chat, state) {
   if (state.subagents_enabled) flags.push("subagents");
   if (state.background_enabled) flags.push("background");
   if (state.dynamic_todo_tracking) flags.push("todos");
-  if (state.skills_enabled) flags.push("skills");
+  if (state.skills_enabled) {
+    const count = Array.isArray(state.skills) ? state.skills.length : 0;
+    flags.push(count ? `skills:${count}` : "skills");
+  }
   if (state.scratchpad) flags.push("scratchpad");
   let ctxHtml = `<div class="empty-drawer">Context usage unavailable</div>`;
   if (frac !== null) {
@@ -1435,6 +1440,27 @@ function renderDrawerTodos(state) {
         <span class="todo-status-label">${escapeHtml(label)}</span>
       </div>`;
     }).join("")}
+  </div>`;
+}
+
+function renderDrawerSkills(chat, state) {
+  if (!state.skills_enabled) {
+    return `<div class="empty-drawer">Skills are off for this session. Enable <strong>Skills</strong> in <strong>New session</strong> or <strong>Session settings</strong> so the agent can build and use <code>.mini</code> skills.</div>`;
+  }
+  const skills = Array.isArray(state.skills) ? state.skills : [];
+  if (!skills.length) {
+    return `<div class="empty-drawer">No skills available yet. Ask the agent to create one; skills live in <code>.mini</code> inside the working directory.</div>`;
+  }
+  return `<div class="dcard">
+    <div class="dcard-title">${skills.length} available skill${skills.length === 1 ? "" : "s"}</div>
+    ${skills.map((item) => `<div class="skill-item">
+      <div class="skill-head">
+        <span class="skill-name">${escapeHtml(item.name || "skill")}</span>
+        ${item.title && item.title !== item.name ? `<span class="skill-title">${escapeHtml(item.title)}</span>` : ""}
+      </div>
+      ${item.description ? `<div class="skill-desc">${escapeHtml(item.description)}</div>` : ""}
+      ${(item.scripts || []).length ? `<div class="skill-scripts">Scripts: ${escapeHtml(item.scripts.join(", "))}</div>` : ""}
+    </div>`).join("")}
   </div>`;
 }
 
@@ -1530,6 +1556,7 @@ function openNewChatModal(prefill = {}) {
   const options = {
     auto_mode: true,
     enable_shell: true,
+    skills: true,
     ...lastOptions,
     ...(prefill.options || {}),
   };
@@ -1561,6 +1588,7 @@ function openNewChatModal(prefill = {}) {
     ["plan", "Plan mode", "goal + plan tracking"],
     ["ask_permission", "Ask permission", "confirm every tool call"],
     ["dynamic_todo_tracking", "Todo tracking", "structured todo list"],
+    ["skills", "Skills", "build and run .mini skills"],
     ["enable_subagents", "Sub-agents", "delegate to nested agents"],
     ["background", "Background tasks", "long-running shells / subagents"],
     ["scratchpad", "Scratchpad", "notes file under .mini"],
@@ -3133,6 +3161,7 @@ function openCommandHelpModal() {
     ["Session", [
       ["/settings", "Open the session settings window"],
       ["/context", "Open the context breakdown panel"],
+      ["/skills", "Show the .mini skills available to this session"],
       ["/plan", "Open the plan panel"],
       ["/todo", "Open the todo list panel"],
       ["/background", "Open the background tasks panel"],
@@ -3213,6 +3242,7 @@ async function handleInteractiveCommand(text) {
   if (name === "help") { openCommandHelpModal(); return true; }
   if (name === "settings") { await openSettingsModal(); return true; }
   if (name === "context") { openCommandDrawer("overview"); return true; }
+  if (name === "skills") { openCommandDrawer("skills"); return true; }
   if (name === "plan") { openCommandDrawer("plan"); return true; }
   if (name === "todo") { openCommandDrawer("todos"); return true; }
   if (name === "background" || name === "bg" || name === "tasks") {
