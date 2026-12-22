@@ -341,7 +341,7 @@ function cacheEls() {
     "transcript", "jump-latest", "workings-line", "composer", "composer-input", "composer-status",
     "composer-provider-select", "composer-provider-refresh",
     "queue-btn", "stop-btn", "send-btn",
-    "pending-host", "drawer", "drawer-tabs", "drawer-refresh", "drawer-close",
+    "pending-host", "queue-host", "drawer", "drawer-tabs", "drawer-refresh", "drawer-close",
     "drawer-body", "modal-backdrop", "modal", "askpass-host", "toast-stack",
   ]) {
     els[id] = document.getElementById(id);
@@ -659,7 +659,34 @@ function renderTransportBanner() {
   if (error) banner.classList.add("error");
 }
 
+function renderQueue() {
+  const host = els["queue-host"];
+  if (!host) return;
+  const chat = store.chat;
+  const queued = chat && Array.isArray(chat.queued) ? chat.queued : [];
+  if (!queued.length) {
+    host.classList.add("hidden");
+    host.innerHTML = "";
+    return;
+  }
+  host.classList.remove("hidden");
+  host.innerHTML = `<div class="queue-strip">
+    <div class="queue-strip-head">
+      <span class="queue-title">Queued</span>
+      <span class="queue-count">${queued.length}</span>
+      <span class="queue-hint">sent after the current turn</span>
+    </div>
+    <div class="queue-items">
+      ${queued.map((item, index) => `<div class="queue-item" title="${escapeHtml(item.text || "")}">
+        <span class="queue-index">${index + 1}</span>
+        <span class="queue-text">${escapeHtml(collapse(item.text || "", 160))}</span>
+      </div>`).join("")}
+    </div>
+  </div>`;
+}
+
 function renderComposer() {
+  renderQueue();
   const chat = store.chat;
   const input = els["composer-input"];
   const sendBtn = els["send-btn"];
@@ -2881,6 +2908,7 @@ function handleProtocolEvent(event) {
     chat.mini_session_id = event.session_id || chat.mini_session_id;
     chat.state = event.state || chat.state;
     chat.transcript = (event.transcript || []).map((e) => ({ ...e }));
+    chat.queued = Array.isArray(event.queued) ? event.queued.map((e) => ({ ...e })) : [];
     chat.busy = !!event.busy;
     chat.streaming = { active: false, content: "", reasoning: "" };
     chat.status = null;
@@ -3003,6 +3031,11 @@ function handleProtocolEvent(event) {
     entry.result = event.result == null ? "" : String(event.result);
     entry.duration = event.duration;
     renderTranscript({ newContent: true });
+    return;
+  }
+  if (type === "queue.updated") {
+    chat.queued = Array.isArray(event.queued) ? event.queued.map((e) => ({ ...e })) : [];
+    renderQueue();
     return;
   }
   if (["permission.request", "choice.request", "input.request"].includes(type)) {
