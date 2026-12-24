@@ -368,6 +368,18 @@ button { cursor: pointer; }
 }
 .jump-latest:hover { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
 .jump-latest:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.jump-latest.streaming { border-color: var(--accent); color: var(--accent); }
+.jump-latest.streaming::after {
+  content: ""; width: 6px; height: 6px; border-radius: 50%;
+  background: var(--accent); animation: jump-latest-pulse 1.4s ease-in-out infinite;
+}
+@keyframes jump-latest-pulse {
+  0%, 100% { opacity: 0.35; transform: scale(0.8); }
+  50% { opacity: 1; transform: scale(1); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .jump-latest.streaming::after { animation: none; opacity: 1; }
+}
 .workings-line {
   max-width: 840px; width: calc(100% - 48px); margin: 0 auto 4px; padding: 2px 0;
   font-family: var(--font-mono); font-size: 11.5px; color: var(--muted);

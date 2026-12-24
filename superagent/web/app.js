@@ -1022,6 +1022,47 @@ function updateJumpLatest() {
   const show = !!store.chat && !store.showHome && !store.stickBottom && store.hasNewBelow;
   btn.classList.toggle("hidden", !show);
   btn.inert = !show;
+  btn.classList.toggle("streaming", show && !!(store.chat && store.chat.busy));
+}
+
+// --- transcript scroll policy ----------------------------------------------
+// "Pinned" means the viewport sits at the live edge, so new output should
+// follow automatically. The moment the reader scrolls away we stop moving the
+// viewport for them and surface the jump button instead. Everything below
+// decides pinning from the *distance to the bottom*, never from comparing
+// scrollTop against a remembered value: the content height changes under the
+// reader on every streamed token, which makes those comparisons drift.
+
+const STICK_SLACK_PX = 24;
+
+function transcriptDistanceFromBottom(t) {
+  if (!t) return 0;
+  return Math.max(0, t.scrollHeight - t.scrollTop - t.clientHeight);
+}
+
+function transcriptCanScroll(t) {
+  return !!t && (t.scrollHeight - t.clientHeight) > STICK_SLACK_PX;
+}
+
+function transcriptIsPinned(t) {
+  if (!t) return true;
+  return transcriptDistanceFromBottom(t) <= STICK_SLACK_PX;
+}
+
+function pinTranscriptToBottom(t = els["transcript"]) {
+  store.stickBottom = true;
+  store.hasNewBelow = false;
+  if (t) {
+    t.scrollTop = t.scrollHeight;
+    store.transcriptScrollTop = t.scrollTop;
+  }
+  updateJumpLatest();
+}
+
+function unpinTranscript() {
+  if (!store.stickBottom) return;
+  store.stickBottom = false;
+  updateJumpLatest();
 }
 
 function renderTranscript({ forceScroll = false, newContent = false } = {}) {
@@ -1047,14 +1088,16 @@ function renderTranscript({ forceScroll = false, newContent = false } = {}) {
   }
   updateStreamingDom();
   if (wasStick) {
-    t.scrollTop = t.scrollHeight;
-    store.stickBottom = true;
-    store.hasNewBelow = false;
+    pinTranscriptToBottom(t);
   } else {
-    t.scrollTop = oldTop;
+    // The reader is somewhere above the live edge: leave the viewport exactly
+    // where they left it (clamped in case entries shrank or were removed) and
+    // just advertise that more arrived below.
+    const maxTop = Math.max(0, t.scrollHeight - t.clientHeight);
+    t.scrollTop = Math.min(oldTop, maxTop);
+    store.transcriptScrollTop = t.scrollTop;
     if (newContent) store.hasNewBelow = true;
   }
-  store.transcriptScrollTop = t.scrollTop;
   updateJumpLatest();
 }
 
@@ -1116,7 +1159,6 @@ function updateStreamingDom() {
     updateJumpLatest();
     return;
   }
-  const wasStick = store.stickBottom;
   if (!node) {
     node = document.createElement("div");
     node.id = "streaming-entry";
@@ -1151,9 +1193,13 @@ function updateStreamingDom() {
   } else {
     activity.classList.add("hidden");
   }
-  if (wasStick) {
+  // Only follow the stream while the reader is pinned to the live edge. Once
+  // they scroll away the viewport is theirs until they come back.
+  if (store.stickBottom) {
     t.scrollTop = t.scrollHeight;
     store.transcriptScrollTop = t.scrollTop;
+  } else {
+    store.hasNewBelow = true;
   }
   renderWorkingsLine();
   updateJumpLatest();
@@ -2919,7 +2965,7 @@ function handleProtocolEvent(event) {
     store.sseDown = false;
     renderHeader(); renderTransportBanner(); renderPending(); renderComposer();
     renderComposerProvider();
-    renderTranscript({ forceScroll: true });
+    renderTranscript({ forceScroll: store.stickBottom });
     renderDrawer();
     refreshSessionsSafe();
     return;
@@ -3301,6 +3347,9 @@ async function sendPromptText(text) {
   const chat = store.chat;
   if (!chat) return false;
   if (!chat.connected) { toast("Not connected to mini-code", "error"); return false; }
+  // Sending is an explicit act, so return the reader to the live edge: the
+  // answer they just asked for should be in view.
+  pinTranscriptToBottom();
   const trimmedSlash = String(text || "").trim();
   const isSlash = trimmedSlash.startsWith("/");
   if (isSlash && await handleInteractiveCommand(trimmedSlash)) {
@@ -3829,28 +3878,36 @@ function bindEvents() {
   });
   els["transcript"].addEventListener("scroll", () => {
     const t = els["transcript"];
-    const top = t.scrollTop;
-    const previous = store.transcriptScrollTop;
-    const movedUp = top < previous - 0.5;
-    const distance = t.scrollHeight - top - t.clientHeight;
-    store.transcriptScrollTop = top;
-    if (movedUp) {
-      store.stickBottom = false;
-    } else if (distance <= 8) {
+    store.transcriptScrollTop = t.scrollTop;
+    // Re-derive the pin from the real distance to the bottom. This survives
+    // content growing or shrinking under the reader, which made the old
+    // "did scrollTop move up since last time" test drift.
+    if (transcriptIsPinned(t)) {
       store.stickBottom = true;
       store.hasNewBelow = false;
-    } else if (store.stickBottom) {
+    } else {
       store.stickBottom = false;
     }
     updateJumpLatest();
-  });
+  }, { passive: true });
+  // Detach the moment the wheel goes up, so a token arriving in the same frame
+  // cannot drag the viewport back down before the scroll handler runs.
+  els["transcript"].addEventListener("wheel", (event) => {
+    if (event.deltaY < 0 && transcriptCanScroll(els["transcript"])) unpinTranscript();
+  }, { passive: true });
+  // Keep a pinned viewport pinned when the pane itself resizes (drawer, window,
+  // composer growth) rather than only when new output arrives.
+  if (typeof ResizeObserver === "function") {
+    new ResizeObserver(() => {
+      const t = els["transcript"];
+      if (store.stickBottom && transcriptDistanceFromBottom(t) > 0) {
+        t.scrollTop = t.scrollHeight;
+        store.transcriptScrollTop = t.scrollTop;
+      }
+    }).observe(els["transcript"]);
+  }
   els["jump-latest"].addEventListener("click", () => {
-    const t = els["transcript"];
-    store.stickBottom = true;
-    store.hasNewBelow = false;
-    t.scrollTop = t.scrollHeight;
-    store.transcriptScrollTop = t.scrollTop;
-    updateJumpLatest();
+    pinTranscriptToBottom();
   });
   els["pending-host"].addEventListener("click", (e) => {
     const btn = e.target.closest("[data-respond]");
