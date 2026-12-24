@@ -183,6 +183,24 @@ class SuperAgentBase(unittest.TestCase):
         return options
 
 
+class VersionTest(unittest.TestCase):
+    def test_package_version_matches_pyproject(self):
+        """`superagent --version` reads __version__, the release reads pyproject.
+
+        They drifted once (0.1.41 shipped binaries reporting 0.1.40), so the two
+        are pinned together here and again in the release workflow.
+        """
+        import re
+        import superagent
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        text = open(os.path.join(root, "pyproject.toml"), encoding="utf-8").read()
+        match = re.search(r'(?m)^version = "([^"]+)"', text)
+        self.assertIsNotNone(match, "no static version in pyproject.toml")
+        self.assertEqual(
+            superagent.__version__, match.group(1),
+            "bump superagent/__init__.py __version__ together with pyproject.toml")
+
+
 class HostBuilderTest(SuperAgentBase):
     def test_build_mc_args(self):
         args = hosts_mod.build_mc_args(

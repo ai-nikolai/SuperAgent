@@ -52,18 +52,21 @@ GitHub release with the artifacts attached. It **does not** publish to PyPI
 
 ```bash
 cd SuperAgent
-$EDITOR pyproject.toml
-#   version = "0.1.41"
-#   dependencies = ["mini-code-cli==0.3.13.0"]
+$EDITOR pyproject.toml            # version = "0.1.42"
+#                                 dependencies = ["mini-code-cli==0.3.13.0"]
+$EDITOR superagent/__init__.py    # __version__ = "0.1.42"   <-- also this one!
 
 python3 -m unittest discover -s tests        # needs the pinned mini-code importable
-git commit -am "release: 0.1.41"             # with the pin bump
+git commit -am "release: 0.1.42"             # with the pin bump
 git push origin main
-git tag -a v0.1.41 -m "release 0.1.41" && git push origin v0.1.41
+git tag -a v0.1.42 -m "release 0.1.42" && git push origin v0.1.42
 ```
 
-The tag must match the `pyproject.toml` version — the first step of the release
-workflow fails if it does not.
+**Bump both version strings.** `pyproject.toml` names the release; the printed
+`superagent --version` reads `superagent/__init__.py:__version__`. 0.1.41 shipped
+binaries that reported 0.1.40 because only the first was bumped. The release
+workflow now fails when the tag, `pyproject.toml` and `__version__` disagree,
+and `tests/test_superagent.py::VersionTest` catches it locally.
 
 ## 3. What the release workflow produces
 
@@ -224,7 +227,8 @@ superagent --version                                      # 0.1.41
 
 - [ ] `mini-code-cli` release exists and has the wheel attached
 - [ ] SuperAgent release has DMG/ZIP/tar.gz + `SHA256SUMS.txt`, marked *latest*
-- [ ] tag matches `pyproject.toml` in both repositories
+- [ ] tag matches `pyproject.toml` **and** `superagent/__init__.py` `__version__`
+- [ ] `superagent --version` reports the new version (not the previous one)
 - [ ] PyPI uploaded (mini-code first) if this release is meant to be on PyPI
 - [ ] website `install.sh` / `install.ps1` in sync
 - [ ] `pip install -U superagent-desktop` (or the installer) reports the new version

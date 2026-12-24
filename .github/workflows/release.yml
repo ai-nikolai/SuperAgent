@@ -36,12 +36,19 @@ jobs:
         run: |
           set -euo pipefail
           VERSION=$(python -c "import re; print(re.search(r'^version = \"([^\"]+)\"', open('pyproject.toml').read(), re.M).group(1))")
+          # `superagent --version` prints __version__, so a binary signed from a
+          # mismatched __init__.py would misreport the release it belongs to.
+          PACKAGE_VERSION=$(python -c "import superagent; print(superagent.__version__)")
           TAG="${GITHUB_REF_NAME#v}"
           if [ "$TAG" != "$VERSION" ]; then
             echo "::error::tag ${GITHUB_REF_NAME} does not match pyproject version ${VERSION}. Bump version in pyproject.toml or re-tag."
             exit 1
           fi
-          echo "Tag ${GITHUB_REF_NAME} matches pyproject version ${VERSION}."
+          if [ "$PACKAGE_VERSION" != "$VERSION" ]; then
+            echo "::error::superagent/__init__.py __version__ is ${PACKAGE_VERSION} but pyproject.toml says ${VERSION}. Bump both."
+            exit 1
+          fi
+          echo "Tag ${GITHUB_REF_NAME} matches pyproject version ${VERSION} and __version__."
 
       - name: Install PyInstaller and pinned mini-code dependency
         shell: bash
