@@ -136,6 +136,34 @@ def _notarize(path, notary_args):
                    capture_output=True, text=True, check=False)
 
 
+def sign_executable(path, identity=None, entitlements=None):
+    """Developer ID sign the standalone single-file binary itself.
+
+    The ``.app`` bundle is signed by :func:`package_macos`, but the curl
+    installer downloads the *bare* executable, so it needs its own signature --
+    otherwise it stays ad-hoc signed while the DMG is not.
+    """
+    identity = identity or _find_signing_identity()
+    if not identity or not shutil.which("codesign"):
+        return None
+    entitlements = Path(entitlements or (ROOT / "scripts" / "entitlements.plist"))
+    command = ["codesign", "--force", "--options", "runtime", "--timestamp",
+               "--sign", identity]
+    if entitlements.is_file():
+        command += ["--entitlements", str(entitlements)]
+    command.append(str(path))
+    result = subprocess.run(command, capture_output=True, text=True)
+    if result.returncode != 0:
+        raise RuntimeError("codesign failed:\n" + (result.stderr or result.stdout))
+    verify = subprocess.run(
+        ["codesign", "--verify", "--strict", "--verbose=2", str(path)],
+        capture_output=True, text=True)
+    if verify.returncode != 0:
+        raise RuntimeError("codesign verification failed:\n"
+                           + (verify.stderr or verify.stdout))
+    return identity
+
+
 def _info_plist(version):
     return {
         "CFBundleName": "SuperAgent",
@@ -399,6 +427,9 @@ def main(argv=None):
                         help="skip macOS notarization even if credentials exist")
     parser.add_argument("--arch", choices=("arm64", "x86_64"), default=None,
                         help="override output architecture name (macOS)")
+    parser.add_argument("--sign-binary", action="store_true",
+                        help="also Developer ID sign the single-file binary "
+                             "(macOS; the curl installer downloads it directly)")
     args = parser.parse_args(argv)
 
     version = args.version or _version()
@@ -426,6 +457,12 @@ def main(argv=None):
     out_dir.mkdir(parents=True, exist_ok=True)
 
     if platform_name == "macos":
+        if args.sign_binary:
+            signed_with = sign_executable(binary, args.sign_identity)
+            if signed_with:
+                print(f"Signed {binary.name} with: {signed_with}")
+            else:
+                print(f"No Developer ID identity; {binary.name} stays ad-hoc signed")
         outputs = package_macos(
             binary, out_dir, version, make_dmg=not args.no_dmg,
             sign_identity=args.sign_identity,

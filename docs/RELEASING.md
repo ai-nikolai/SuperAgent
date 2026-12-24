@@ -5,7 +5,7 @@ SuperAgent ships two things that have to stay in step:
 | Package | Where it lives | Published by |
 | --- | --- | --- |
 | [`mini-code-cli`](https://github.com/ai-nikolai/mini-code-cli) | the agent itself | its own `Release` workflow (GitHub) + a manual PyPI upload |
-| `superagent-desktop` | this repository (the app) | `.github/workflows/release.yml` (GitHub) + a manual PyPI upload |
+| `superagent-desktop` | this repository (the app) | `scripts/release.py` run locally (GitHub release) + a manual PyPI upload |
 
 `superagent-desktop` pins an **exact** mini-code version
 (`dependencies = ["mini-code-cli==X.Y.Z.W"]` in `pyproject.toml`). That pin is
@@ -68,18 +68,42 @@ binaries that reported 0.1.40 because only the first was bumped. The release
 workflow now fails when the tag, `pyproject.toml` and `__version__` disagree,
 and `tests/test_superagent.py::VersionTest` catches it locally.
 
-## 3. What the release workflow produces
+## 3. Build and publish the release locally
 
-`.github/workflows/release.yml` runs on `v*` tags (and on manual dispatch, which
-derives the tag from `pyproject.toml`):
+Releases are built on the machine that owns the signing identity, not on a
+hosted runner: a runner has no Developer ID certificate, and GitHub's macOS
+runners have repeatedly failed to be provisioned at all. CI runs the tests and
+builds the sdist/wheel only.
 
-1. **Four platform builds** (`ubuntu-latest`, `macos-15-intel`, `macos-latest`,
-   `windows-latest`): installs the pinned mini-code, builds the single-file
-   executable with PyInstaller (`scripts/build_app.py`), then packages the
-   desktop bundle (`scripts/package_desktop.py`) — DMG/ZIP on macOS, tar.gz/deb
-   on Linux, ZIP on Windows.
-2. **Publish job**: downloads every artifact, writes `SHA256SUMS.txt`, and
-   creates (or updates) the GitHub release with `--latest`.
+```bash
+cd SuperAgent
+python3 scripts/release.py            # build, package, sign, checksum, publish
+python3 scripts/release.py --dry-run  # print the plan, upload nothing
+```
+
+`scripts/release.py` refuses to run unless the tree is clean, the tag
+`v<version>` is on `HEAD`, and `pyproject.toml` and `superagent/__init__.py`
+agree. It then:
+
+1. builds the single-file app (`scripts/build_app.py`);
+2. packages this platform's bundle (`scripts/package_desktop.py`) — on macOS it
+   signs the standalone binary, the `.app` and the DMG with the local Developer
+   ID, and notarizes + staples when notary credentials are configured;
+3. writes `SHA256SUMS.txt` over exactly the files it uploads;
+4. creates the GitHub release (marked latest) or re-uploads the assets.
+
+PyInstaller cannot cross-compile, so a Mac produces Mac (arm64) artifacts only.
+Linux and Windows binaries come from the on-demand
+`.github/workflows/build-other-platforms.yml` workflow — it never triggers on a
+tag:
+
+```bash
+gh workflow run build-other-platforms.yml -R ai-nikolai/SuperAgent
+python3 scripts/release.py --attach-ci     # download those artifacts and attach them
+```
+
+Artifacts built anywhere else can be dropped into `dist/other/` by hand; the
+script uploads whatever is there.
 
 Asset names are what the download links rely on, so keep them stable:
 
@@ -88,6 +112,9 @@ Asset names are what the download links rely on, so keep them stable:
 | macOS arm64 / x86_64 | `SuperAgent-macos-arm64.dmg`, `SuperAgent-macos-x86_64.dmg` (+ `.zip`) |
 | Linux x86_64 | `SuperAgent-linux-x86_64.tar.gz` (+ `.deb`) |
 | Windows x64 | `SuperAgent-windows-x64.zip` |
+
+Intel macOS (`SuperAgent-macos-x86_64.*`, `superagent-macos-x86_64`) needs an
+Intel runner or an Intel machine; an arm64 Mac cannot produce it.
 
 ## 4. Publish to PyPI
 
