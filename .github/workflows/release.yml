@@ -27,6 +27,22 @@ jobs:
         with:
           python-version: "3.12"
 
+      # A tag that disagrees with pyproject would publish binaries whose
+      # --version and PyPI metadata lie about what was built. workflow_dispatch
+      # runs derive their tag from pyproject, so they cannot disagree.
+      - name: Verify the tag matches the package version
+        if: github.event_name != 'workflow_dispatch'
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION=$(python -c "import re; print(re.search(r'^version = \"([^\"]+)\"', open('pyproject.toml').read(), re.M).group(1))")
+          TAG="${GITHUB_REF_NAME#v}"
+          if [ "$TAG" != "$VERSION" ]; then
+            echo "::error::tag ${GITHUB_REF_NAME} does not match pyproject version ${VERSION}. Bump version in pyproject.toml or re-tag."
+            exit 1
+          fi
+          echo "Tag ${GITHUB_REF_NAME} matches pyproject version ${VERSION}."
+
       - name: Install PyInstaller and pinned mini-code dependency
         shell: bash
         run: |

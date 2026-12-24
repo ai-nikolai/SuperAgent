@@ -418,6 +418,12 @@ host (a fake `ssh` binary executing the remote command) including remote
 installation, probing, sessions and reconnect. It runs against the installed
 pinned `mini-code-cli` distribution when no sibling checkout is present.
 
+## Releasing
+
+See [docs/RELEASING.md](docs/RELEASING.md) for the release checklist: the
+mini-code pin, tagging, the GitHub release artifacts, the manual PyPI upload
+(and trusted publishing), the website sync, and macOS signing/notarization.
+
 ## License
 
 AGPL-3.0-only, matching mini-code-cli (`LICENSE`).
