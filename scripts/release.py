@@ -151,8 +151,14 @@ def collect_uploads(version, asset_name, binary_path, attach_ci, dry):
 
     if attach_ci:
         ci_dir = DIST / "ci"
-        run(["gh", "run", "download", "-R", REPO, "-D", str(ci_dir),
-             "--workflow", OTHER_WORKFLOW], dry=dry, check=False)
+        # `gh run download` has no --workflow selector, so resolve the run id
+        # of the most recent build-other-platforms dispatch first.
+        run_id = run(["gh", "run", "list", "-R", REPO, "--workflow",
+                      OTHER_WORKFLOW, "--limit", "1", "--json", "databaseId",
+                      "--jq", ".[0].databaseId"], capture=True, dry=dry, check=False)
+        if run_id:
+            run(["gh", "run", "download", run_id, "-R", REPO, "-D", str(ci_dir)],
+                dry=dry, check=False)
         if ci_dir.is_dir():
             for path in sorted(ci_dir.rglob("*")):
                 if path.is_file():

@@ -102,6 +102,12 @@ gh workflow run build-other-platforms.yml -R ai-nikolai/SuperAgent
 python3 scripts/release.py --attach-ci     # download those artifacts and attach them
 ```
 
+`--attach-ci` downloads the artifacts of the **most recent** `build-other-platforms`
+run (`gh run download` has no workflow selector, so the script resolves the run id
+first). Wait for that run to finish and make sure it was dispatched from the
+release commit - a leftover `dist/other/` from a previous release would otherwise
+be uploaded under the new version's name.
+
 Artifacts built anywhere else can be dropped into `dist/other/` by hand; the
 script uploads whatever is there.
 
