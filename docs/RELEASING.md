@@ -193,26 +193,36 @@ is credentials.
 | *or* `APP_STORE_CONNECT_API_KEY` (the `.p8` body), `..._KEY_ID`, `..._ISSUER_ID` | `notarytool` with an API key (preferred in CI) |
 | `SUPERAGENT_SIGN_IDENTITY` | optional explicit identity instead of keychain auto-discovery |
 
-**Current state:** only `APPLE_TEAM_ID` is configured as a repository secret, so
-CI has no signing identity and no notarization credentials. `package_desktop.py`
-falls back to an ad-hoc signature (`codesign --sign -`), the release workflow
-prints *"building ad-hoc signed app"*, and Gatekeeper requires right-click →
-**Open** on first launch. Builds published today are signed locally by hand, not
-in CI.
+**Current state (local releases):** the Developer ID Application identity lives
+in the login keychain and an App Store Connect API key is stored there as the
+`notarytool` profile **`superagent-notary`**. Notarization is therefore a flag
+on the normal local build:
 
-To finish it in CI:
+```bash
+SUPERAGENT_NOTARY_PROFILE=superagent-notary \
+  python3 scripts/package_desktop.py --binary dist/superagent \
+  --version X.Y.Z --platform macos --arch arm64 --sign-binary
+```
 
-1. Create a **Developer ID Application** certificate in the Apple Developer
-   portal, export it as `.p12` with its private key, and base64 it:
-   `base64 -i DeveloperID.p12 | pbcopy`.
-2. `gh secret set MACOS_CERTIFICATE_P12 -R ai-nikolai/SuperAgent < p12.b64`,
-   then set `MACOS_CERTIFICATE_PASSWORD` and `MACOS_KEYCHAIN_PASSWORD`.
-3. Create an App Store Connect API key (**Users and Access → Integrations →
-   App Store Connect API**, role *Developer*), and set
-   `APP_STORE_CONNECT_API_KEY` (the `.p8` contents), `_KEY_ID`, `_ISSUER_ID`.
-   Keep `APPLE_TEAM_ID` — it is passed through to the notary tool.
-4. Re-run the release workflow and check the log for
-   *"Notarized and stapled SuperAgent.app"*.
+Without the profile the same command still signs (Developer ID + hardened
+runtime) but prints *"No notarization credentials configured; the app is
+Developer ID signed but not notarized."* — Gatekeeper then reports
+`source=Unnotarized Developer ID` and the first launch needs right-click →
+**Open**.
+
+The equivalent environment variables, if a keychain profile is not wanted:
+
+- `APP_STORE_CONNECT_API_KEY_PATH` (+ `..._KEY_ID`, `..._ISSUER_ID`) — the `.p8`
+  on disk; or `SUPERAGENT_NOTARY_KEY_PATH` / `_KEY_ID` / `_ISSUER_ID`
+- `APPLE_ID`, `APPLE_APP_PASSWORD`, `APPLE_TEAM_ID` — an app-specific password
+- `SUPERAGENT_NOTARY_PROFILE` — a `notarytool` keychain profile (what is used here)
+
+**CI signing is not configured and no longer needed** — releases are built
+locally, and a hosted runner has no certificate. If that ever changes, the
+secrets a runner would need are `MACOS_CERTIFICATE_P12` (base64 `.p12`),
+`MACOS_CERTIFICATE_PASSWORD`, `MACOS_KEYCHAIN_PASSWORD` and an App Store Connect
+key (`APP_STORE_CONNECT_API_KEY` = the `.p8` contents, `..._KEY_ID`,
+`..._ISSUER_ID`); `APPLE_TEAM_ID` is already set.
 
 Verify a published DMG locally:
 
@@ -246,16 +256,21 @@ Notes that bite:
 ## 7. Post-release checklist
 
 ```bash
-gh release view v0.1.41 -R ai-nikolai/SuperAgent          # assets + SHA256SUMS.txt
-gh run list -R ai-nikolai/SuperAgent --limit 5            # CI green on the tag
-curl -fsSL https://nikolairozanov.com/install.sh | sh -s -- --version 0.1.41
-superagent --version                                      # 0.1.41
+gh release view v0.1.42 -R ai-nikolai/SuperAgent          # assets + SHA256SUMS.txt
+gh run list -R ai-nikolai/SuperAgent --limit 5            # CI (tests) green on the tag
+curl -fsSL https://nikolairozanov.com/install.sh | sh -s -- --version 0.1.42
+superagent --version                                      # 0.1.42
+cd /tmp && unzip -q ~/Downloads/SuperAgent-macos-arm64.zip
+spctl -a -vvv -t exec SuperAgent.app                      # source=Notarized Developer ID
+xcrun stapler validate SuperAgent.app                     # "The validate action worked!"
 ```
 
 - [ ] `mini-code-cli` release exists and has the wheel attached
 - [ ] SuperAgent release has DMG/ZIP/tar.gz + `SHA256SUMS.txt`, marked *latest*
 - [ ] tag matches `pyproject.toml` **and** `superagent/__init__.py` `__version__`
 - [ ] `superagent --version` reports the new version (not the previous one)
+- [ ] macOS artifacts report `source=Notarized Developer ID` (built with
+      `SUPERAGENT_NOTARY_PROFILE=superagent-notary`)
 - [ ] PyPI uploaded (mini-code first) if this release is meant to be on PyPI
 - [ ] website `install.sh` / `install.ps1` in sync
 - [ ] `pip install -U superagent-desktop` (or the installer) reports the new version
