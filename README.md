@@ -366,12 +366,16 @@ Homebrew utilities.
 ```
 superagent/
   __main__.py    CLI: starts the local server and the native shell
-  config.py      ~/.config/superagent/config.json (hosts, providers, preferences)
+  config.py      ~/.config/superagent/config.json (hosts, providers, preferences,
+                 last session, UI preferences) + ~/.cache/superagent/sessions/
+                 (one JSON record per session SuperAgent opened)
   hosts.py       local / SSH spawn specs, SSH probe + ControlMaster options,
                  remote zero-dependency zipapp builder/uploader, session list
   protocol.py    NDJSON ProtocolConnection over a subprocess
   manager.py     Chat/Session manager: transcript/state snapshots, permissions,
-                 command correlation, auto-reconnect, SSE fan-out
+                 command correlation, auto-reconnect, SSE fan-out, session
+                 records so a new install restores the last session and its
+                 settings (mini-code owns the transcript in ~/.cache/mini)
   server.py      ThreadingHTTPServer + SSE, token auth, static web UI
   shell.py       native window launchers (macOS WKWebView Swift shell,
                  pywebview, Chromium --app, browser fallback)

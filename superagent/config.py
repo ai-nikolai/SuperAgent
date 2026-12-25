@@ -32,6 +32,24 @@ def config_path():
     return os.path.join(config_dir(), "config.json")
 
 
+def cache_dir():
+    """Where SuperAgent keeps restorable session records.
+
+    Not the same thing as mini-code's session cache (``~/.cache/mini/sessions``,
+    which owns the transcript): this is SuperAgent's own note of which sessions
+    it opened, with what options, so a new install - a fresh webview with empty
+    localStorage, or a restarted server - can put the user back where they were.
+    """
+    override = os.environ.get("SUPERAGENT_CACHE")
+    if override:
+        return os.path.abspath(os.path.expanduser(override))
+    return os.path.join(os.path.expanduser("~"), ".cache", "superagent")
+
+
+def sessions_cache_dir():
+    return os.path.join(cache_dir(), "sessions")
+
+
 def _default_local_host():
     return {
         "id": "local",
@@ -57,6 +75,7 @@ def default_config():
         "default_provider": None,
         "session_providers": {},
         "archived_sessions": {},
+        "last_session": None,
         "ui": {},
     }
 
@@ -154,6 +173,22 @@ def load_config():
     ][:20]
     if not isinstance(result.get("ui"), dict):
         result["ui"] = {}
+    # The session the user was last in, so a fresh webview (new install,
+    # cleared storage) or a restarted server can reopen it.
+    raw_last = config.get("last_session")
+    last_session = None
+    if isinstance(raw_last, dict):
+        host_id = str(raw_last.get("host_id") or "").strip()
+        session_id = str(raw_last.get("session_id") or "").strip()
+        if host_id and session_id and any(h["id"] == host_id for h in hosts):
+            last_session = {
+                "host_id": host_id,
+                "session_id": session_id,
+                "workdir": str(raw_last.get("workdir") or ""),
+                "title": str(raw_last.get("title") or ""),
+                "updated_at": raw_last.get("updated_at"),
+            }
+    result["last_session"] = last_session
     providers = []
     raw_providers = config.get("providers")
     if isinstance(raw_providers, list):

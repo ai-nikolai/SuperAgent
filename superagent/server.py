@@ -258,6 +258,8 @@ class Handler(BaseHTTPRequestHandler):
             payload = self._read_json()
             if payload.get("last_host"):
                 self.manager.set_last_host(str(payload["last_host"]))
+            if isinstance(payload.get("ui"), dict):
+                self.manager.set_ui_preferences(payload["ui"])
             self._send_json(200, self.manager.state())
             return
         if path == "/api/ssh/respond":

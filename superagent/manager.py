@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import concurrent.futures
 import copy
+import json
 import os
 import queue
 import re
@@ -900,6 +901,10 @@ class Chat:
         raw = event.get("transcript") or []
         self.transcript = self._convert_transcript_locked(raw)
         self._update_title_locked()
+        try:
+            self.manager.remember_session(self)
+        except Exception:
+            pass
         self.streaming = {"active": False, "content": "", "reasoning": ""}
         self.status = None
         self.pending = {}
@@ -938,6 +943,101 @@ class Manager:
 
     def save_config(self):
         with self._lock:
+            config_mod.save_config(self.config)
+
+    # -- session cache -----------------------------------------------------
+
+    @staticmethod
+    def _session_record_path(host_id, session_id):
+        safe_host = "".join(ch for ch in str(host_id or "local")
+                            if ch.isalnum() or ch in "-_") or "local"
+        safe_session = "".join(ch for ch in str(session_id or "")
+                               if ch.isalnum() or ch in "-_")
+        if not safe_session:
+            return None
+        return os.path.join(config_mod.sessions_cache_dir(), safe_host,
+                            f"{safe_session}.json")
+
+    def remember_session(self, chat):
+        """Persist a session record under the cache dir and mark it as last.
+
+        mini-code owns the transcript (``~/.cache/mini/sessions``); this is
+        SuperAgent's own note of the session so a new install - a fresh webview
+        with empty localStorage - or a restarted server can put the user back
+        into the session they were in, with the options it was opened with.
+        """
+        session_id = getattr(chat, "mini_session_id", None)
+        if not session_id or getattr(chat, "closed", False):
+            return
+        record = {
+            "host_id": chat.host_id,
+            "session_id": session_id,
+            "workdir": chat.workdir,
+            "title": chat.title,
+            "provider_id": chat.provider_id,
+            # Never write a key into the cache directory.
+            "options": {key: value for key, value in (chat.options or {}).items()
+                        if key != "api_key"},
+            "updated_at": time.time(),
+        }
+        path = self._session_record_path(chat.host_id, session_id)
+        if path:
+            try:
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                handle = path + ".tmp"
+                with open(handle, "w", encoding="utf-8") as stream:
+                    json.dump(record, stream, indent=2, sort_keys=True)
+                os.replace(handle, path)
+            except OSError:
+                pass
+        with self._lock:
+            self.config["last_session"] = {
+                "host_id": record["host_id"],
+                "session_id": record["session_id"],
+                "workdir": record["workdir"],
+                "title": record["title"],
+                "updated_at": record["updated_at"],
+            }
+            config_mod.save_config(self.config)
+
+    def forget_last_session(self, host_id, session_id):
+        """Drop the "last session" pointer when that session is closed."""
+        with self._lock:
+            last = self.config.get("last_session")
+            if not isinstance(last, dict):
+                return
+            if (last.get("host_id") == host_id
+                    and last.get("session_id") == session_id):
+                self.config["last_session"] = None
+                config_mod.save_config(self.config)
+
+    def session_record(self, host_id, session_id):
+        """Read back a record written by :meth:`remember_session` (or None)."""
+        path = self._session_record_path(host_id, session_id)
+        if not path:
+            return None
+        try:
+            with open(path, "r", encoding="utf-8") as handle:
+                record = json.load(handle)
+        except (OSError, ValueError):
+            return None
+        return record if isinstance(record, dict) else None
+
+    def set_ui_preferences(self, patch):
+        """Persist UI preferences (theme, collapsed hosts, new-session options).
+
+        They used to live only in the webview's localStorage, which a new
+        install (or a new window data store) starts empty.
+        """
+        if not isinstance(patch, dict):
+            return
+        allowed = ("theme", "collapsedHosts", "newSessionOptions")
+        with self._lock:
+            ui = dict(self.config.get("ui") or {})
+            for key in allowed:
+                if key in patch:
+                    ui[key] = patch[key]
+            self.config["ui"] = ui
             config_mod.save_config(self.config)
 
     def hosts_public(self):
@@ -1424,6 +1524,10 @@ class Manager:
             })
         self._remember_session_provider(host_id, mini_session_id,
                                         provider["id"])
+        try:
+            self.remember_session(chat)
+        except Exception:
+            pass
         # Choosing a provider in a session makes it the default for new ones.
         with self._lock:
             if self.config.get("default_provider") != provider["id"]:
@@ -1638,7 +1742,10 @@ class Manager:
             chat = self.chats.pop(chat_id, None)
         if chat is None:
             raise NotFoundError(f"unknown chat {chat_id!r}")
+        host_id, session_id = chat.host_id, chat.mini_session_id
         chat.close()
+        if session_id:
+            self.forget_last_session(host_id, session_id)
         return {"ok": True}
 
     def close_all(self):
@@ -1669,6 +1776,8 @@ class Manager:
                          for p in self.config.get("providers", [])]
             default_provider = self.config.get("default_provider")
             archived_sessions = self._archived_sessions_locked()
+            last_session = copy.deepcopy(self.config.get("last_session"))
+            ui_preferences = copy.deepcopy(self.config.get("ui") or {})
         return {
             "app": "SuperAgent",
             "version": __version__,
@@ -1678,5 +1787,7 @@ class Manager:
             "providers": providers,
             "default_provider": default_provider,
             "archived_sessions": archived_sessions,
+            "last_session": last_session,
+            "ui": ui_preferences,
             "chats": chats,
         }

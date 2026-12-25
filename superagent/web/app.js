@@ -421,11 +421,21 @@ if (window.matchMedia) {
   else if (appearance.addListener) appearance.addListener(onAppearanceChange);
 }
 
+// UI preferences also live server-side (config.json "ui") so a new install -
+// a fresh webview with empty localStorage - comes back with the same theme,
+// host groups and new-session defaults.
+function saveUiPreferences(patch) {
+  try {
+    api.preferences({ ui: patch }).catch(() => {});
+  } catch { /* offline: localStorage still has it */ }
+}
+
 function setTheme(id) {
   if (!THEMES.some((theme) => theme.id === id)) return;
   store.theme = id;
   localStorage.setItem("sa.theme", id);
   applyTheme();
+  saveUiPreferences({ theme: id });
 }
 
 function openAppearanceModal() {
@@ -519,6 +529,7 @@ function toggleHostGroup(hostId) {
   if (store.collapsedHosts.has(hostId)) store.collapsedHosts.delete(hostId);
   else store.collapsedHosts.add(hostId);
   localStorage.setItem("sa.collapsedHosts", JSON.stringify([...store.collapsedHosts]));
+  saveUiPreferences({ collapsedHosts: [...store.collapsedHosts] });
   renderSessions();
 }
 
@@ -1849,6 +1860,7 @@ function openNewChatModal(prefill = {}) {
     const savedOpts = { ...opts };
     delete savedOpts.api_key;
     localStorage.setItem("sa.options", JSON.stringify(savedOpts));
+    saveUiPreferences({ newSessionOptions: savedOpts });
     const workdirValue = $("#nc-workdir").value.trim();
     const payload = {
       host_id: chosenHost,
@@ -4056,6 +4068,25 @@ function showTokenError() {
   </div>`;
 }
 
+// A new install starts with an empty localStorage; adopt the theme, host
+// groups and new-session defaults the server kept in config.json "ui".
+function adoptStoredPreferences() {
+  const ui = (store.state && store.state.ui) || {};
+  let touchedTheme = false;
+  if (!localStorage.getItem("sa.theme") && ui.theme) {
+    if (THEMES.some((theme) => theme.id === ui.theme)) { store.theme = ui.theme; touchedTheme = true; }
+  }
+  if (!localStorage.getItem("sa.collapsedHosts") && Array.isArray(ui.collapsedHosts)) {
+    store.collapsedHosts = new Set(ui.collapsedHosts);
+    localStorage.setItem("sa.collapsedHosts", JSON.stringify(ui.collapsedHosts));
+  }
+  if (!localStorage.getItem("sa.options") && ui.newSessionOptions
+      && typeof ui.newSessionOptions === "object") {
+    localStorage.setItem("sa.options", JSON.stringify(ui.newSessionOptions));
+  }
+  if (touchedTheme) applyTheme();
+}
+
 async function boot() {
   cacheEls();
   applyTheme();
@@ -4070,6 +4101,7 @@ async function boot() {
     return;
   }
   els["app-version"].textContent = `v${store.state.version || ""}`;
+  adoptStoredPreferences();
   const savedHost = localStorage.getItem("sa.host");
   store.activeHostId = hosts().some((h) => h.id === savedHost)
     ? savedHost
@@ -4084,6 +4116,20 @@ async function boot() {
       await attachSnapshot(snapshot);
     } catch {
       localStorage.removeItem("sa.chat");
+    }
+  }
+  // A chat id only lives as long as the server process, and a new install has
+  // no localStorage at all: fall back to the session record the server keeps
+  // in the cache dir, so the user lands back in the session they were in.
+  if (!store.chat) {
+    const last = store.state.last_session;
+    if (last && last.session_id) {
+      await resumeSession({
+        id: last.session_id,
+        host_id: last.host_id,
+        allowed_dir: last.workdir,
+        title: last.title,
+      }, last.host_id);
     }
   }
   // Dynamic SSH authentication/challenge prompts while the app is open.
