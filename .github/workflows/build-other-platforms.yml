@@ -31,7 +31,9 @@ jobs:
             asset: superagent-windows-x64.exe
             binary: dist/superagent.exe
             platform: windows
-            arch: x64
+            # --arch feeds the macOS bundle name only; x86_64 is the accepted
+            # spelling (the Windows assets are named ...-windows-x64.zip).
+            arch: x86_64
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v6
