@@ -20,21 +20,53 @@ import tempfile
 import time
 import webbrowser
 
+from . import __version__
+
 
 SWIFT_SOURCE = r'''
 import Cocoa
 import WebKit
 
-class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDelegate {
+class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDelegate, WKScriptMessageHandler {
     var window: NSWindow!
     var webView: WKWebView!
     let homeURL: URL
     let iconPath: String
+    let version: String
 
-    init(initialURL: URL, iconPath: String) {
+    // Solar light --bg, used until the page reports the theme it resolved to.
+    static let solarLight = NSColor(srgbRed: 0.969, green: 0.965, blue: 0.949, alpha: 1)
+    static let solarDark = NSColor(srgbRed: 0.078, green: 0.047, blue: 0.043, alpha: 1)
+
+    init(initialURL: URL, iconPath: String, version: String) {
         self.homeURL = initialURL
         self.iconPath = iconPath
+        self.version = version
         super.init()
+    }
+
+    static func color(fromHex hex: String) -> NSColor? {
+        var text = hex.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.hasPrefix("#") { text.removeFirst() }
+        guard text.count == 6, let value = UInt32(text, radix: 16) else { return nil }
+        return NSColor(srgbRed: CGFloat((value >> 16) & 0xFF) / 255.0,
+                       green: CGFloat((value >> 8) & 0xFF) / 255.0,
+                       blue: CGFloat(value & 0xFF) / 255.0,
+                       alpha: 1)
+    }
+
+    // The web UI posts its resolved theme so the title bar matches the app.
+    func userContentController(_ userContentController: WKUserContentController,
+                               didReceive message: WKScriptMessage) {
+        guard message.name == "theme", let body = message.body as? [String: Any] else { return }
+        let theme = (body["theme"] as? String) ?? "light"
+        let dark = theme == "dark"
+        window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        if let hex = body["background"] as? String, let colour = AppDelegate.color(fromHex: hex) {
+            window.backgroundColor = colour
+        } else {
+            window.backgroundColor = dark ? AppDelegate.solarDark : AppDelegate.solarLight
+        }
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -47,8 +79,12 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigati
                           backing: .buffered, defer: false)
         window.title = "SuperAgent"
         window.minSize = NSSize(width: 860, height: 560)
-        window.backgroundColor = NSColor.windowBackgroundColor
+        // Let the window background paint the title bar, so it carries the
+        // Solar palette instead of the system grey.
+        window.titlebarAppearsTransparent = true
+        window.backgroundColor = AppDelegate.solarLight
         let config = WKWebViewConfiguration()
+        config.userContentController.add(self, name: "theme")
         webView = WKWebView(frame: rect, configuration: config)
         webView.autoresizingMask = [.width, .height]
         webView.navigationDelegate = self
@@ -68,6 +104,10 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigati
         let appItem = NSMenuItem()
         menu.addItem(appItem)
         let appMenu = NSMenu()
+        appMenu.addItem(NSMenuItem(title: "About SuperAgent",
+                                   action: #selector(showAbout),
+                                   keyEquivalent: ""))
+        appMenu.addItem(NSMenuItem.separator())
         appMenu.addItem(NSMenuItem(title: "Quit SuperAgent",
                                    action: #selector(NSApplication.terminate(_:)),
                                    keyEquivalent: "q"))
@@ -92,6 +132,19 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigati
         viewItem.submenu = viewMenu
 
         NSApp.mainMenu = menu
+    }
+
+    @objc func showAbout() {
+        let credits = NSAttributedString(
+            string: "A local-first desktop shell for mini-code.\nSolar theme · AGPL-3.0-only",
+            attributes: [.font: NSFont.systemFont(ofSize: 11),
+                         .foregroundColor: NSColor.secondaryLabelColor])
+        NSApp.orderFrontStandardAboutPanel(options: [
+            .applicationName: "SuperAgent",
+            .applicationVersion: version,
+            .credits: credits,
+        ])
+        NSApp.activate(ignoringOtherApps: true)
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
@@ -120,9 +173,10 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigati
 let arguments = CommandLine.arguments
 let target = arguments.count > 1 ? arguments[1] : "about:blank"
 let iconPath = arguments.count > 2 ? arguments[2] : ""
+let version = arguments.count > 3 ? arguments[3] : ""
 let url = URL(string: target) ?? URL(string: "about:blank")!
 let app = NSApplication.shared
-let delegate = AppDelegate(initialURL: url, iconPath: iconPath)
+let delegate = AppDelegate(initialURL: url, iconPath: iconPath, version: version)
 app.delegate = delegate
 app.setActivationPolicy(.regular)
 app.run()
@@ -303,7 +357,9 @@ def launch_window(url, mode=None):
         if binary:
             global _ACTIVE_WINDOW_PID
             icon_path = _icon_file("icon.png")
-            command = [binary, url] + ([icon_path] if icon_path else [])
+            # Positional: url, icon path, version. The icon argument is always
+            # present (possibly empty) so the version cannot shift into it.
+            command = [binary, url, icon_path or "", __version__]
             try:
                 process = subprocess.Popen(command)
                 _ACTIVE_WINDOW_PID = process.pid

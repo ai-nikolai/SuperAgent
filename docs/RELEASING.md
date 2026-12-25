@@ -105,13 +105,17 @@ python3 scripts/release.py --attach-ci     # download those artifacts and attach
 Artifacts built anywhere else can be dropped into `dist/other/` by hand; the
 script uploads whatever is there.
 
-Asset names are what the download links rely on, so keep them stable:
+Bundles carry the version and platform in their file name
+(`SuperAgent-<version>-macos-arm64.dmg`); the single-file binaries keep a stable
+name because `install.sh` resolves them from `releases/latest`. The website's
+download links name the version explicitly, so update them (and the version it
+displays) on every release:
 
 | Platform | Asset |
 | --- | --- |
-| macOS arm64 / x86_64 | `SuperAgent-macos-arm64.dmg`, `SuperAgent-macos-x86_64.dmg` (+ `.zip`) |
-| Linux x86_64 | `SuperAgent-linux-x86_64.tar.gz` (+ `.deb`) |
-| Windows x64 | `SuperAgent-windows-x64.zip` |
+| macOS arm64 / x86_64 | `SuperAgent-<version>-macos-arm64.dmg`, `…‑macos-x86_64.dmg` (+ `.zip`) |
+| Linux x86_64 | `SuperAgent-<version>-linux-x86_64.tar.gz` (+ `.deb`) |
+| Windows x64 | `SuperAgent-<version>-windows-x64.zip` |
 
 Intel macOS (`SuperAgent-macos-x86_64.*`, `superagent-macos-x86_64`) needs an
 Intel runner or an Intel machine; an arm64 Mac cannot produce it.
@@ -231,7 +235,7 @@ codesign -dv --verbose=4 /Applications/SuperAgent.app        # Authority: Develo
 codesign --verify --deep --strict --verbose=2 /Applications/SuperAgent.app
 spctl -a -vvv -t install /Applications/SuperAgent.app        # source=Notarized Developer ID
 xcrun stapler validate /Applications/SuperAgent.app
-spctl -a -vvv -t open --context context:primary-signature SuperAgent-macos-arm64.dmg
+spctl -a -vvv -t open --context context:primary-signature SuperAgent-<version>-macos-arm64.dmg
 ```
 
 Notes that bite:

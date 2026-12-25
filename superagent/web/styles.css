@@ -1009,6 +1009,23 @@ textarea.input { min-height: 70px; resize: vertical; font-family: var(--font-mon
 .appearance-desc { display: block; font-size: 11.5px; color: var(--muted); margin-top: 1px; }
 .appearance-check { color: var(--accent); font-weight: 700; font-size: 14px; width: 16px; text-align: center; }
 
+/* about */
+.about-card { display: flex; flex-direction: column; align-items: center; text-align: center; gap: 6px; padding: 8px 0 4px; }
+.about-mark {
+  width: 62px; height: 62px; border-radius: 16px; display: inline-flex;
+  align-items: center; justify-content: center; color: var(--accent);
+  background: var(--accent-soft); border: 1px solid var(--border);
+}
+.about-mark svg { width: 34px; height: 34px; }
+.about-name { font-size: 17px; font-weight: 660; letter-spacing: -0.01em; margin-top: 6px; }
+.about-version { font-family: var(--font-mono); font-size: 12px; color: var(--muted); }
+.about-desc { font-size: 12.5px; color: var(--text-soft); max-width: 34ch; margin: 6px 0 2px; line-height: 1.45; }
+.about-links { display: flex; align-items: center; gap: 8px; font-size: 12.5px; }
+.about-links a { color: var(--accent); text-decoration: none; }
+.about-links a:hover { text-decoration: underline; }
+.about-links .sep { color: var(--faint); }
+.about-license { font-size: 11px; color: var(--faint); margin-top: 4px; }
+
 /* dynamic SSH askpass prompt */
 .askpass-host {
   position: fixed; left: 0; right: 0; bottom: 22px; z-index: 95;

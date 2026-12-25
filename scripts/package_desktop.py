@@ -6,11 +6,11 @@ Usage (after ``python scripts/build_app.py``):
 
 Outputs go to ``dist/desktop/``:
 
-* macOS: ``SuperAgent-macos-{arch}.zip`` / ``.dmg`` containing ``SuperAgent.app``
+* macOS: ``SuperAgent-{version}-macos-{arch}.zip`` / ``.dmg`` containing ``SuperAgent.app``
   with ``icon.icns`` and a proper ``Info.plist``.
-* Linux: ``SuperAgent-linux-{arch}.tar.gz`` (binary + ``.desktop`` entry +
+* Linux: ``SuperAgent-{version}-linux-{arch}.tar.gz`` (binary + ``.desktop`` entry +
   PNG icon + ``install-desktop.sh``) and, when available, a ``.deb`` package.
-* Windows: ``SuperAgent-windows-x64.zip`` with ``SuperAgent.exe`` (icon
+* Windows: ``SuperAgent-{version}-windows-x64.zip`` with ``SuperAgent.exe`` (icon
   embedded by PyInstaller) plus ``SuperAgent.ico``.
 """
 from __future__ import annotations
@@ -246,7 +246,7 @@ def package_macos(binary, out_dir, version, make_dmg=True,
                     "Warning: notarization skipped without a Developer ID "
                     "signing identity.\n")
 
-        zip_path = out_dir / f"SuperAgent-macos-{arch}.zip"
+        zip_path = out_dir / f"SuperAgent-{version}-macos-{arch}.zip"
         _zip_directory(app, "SuperAgent.app", zip_path)
         outputs.append(zip_path)
 
@@ -259,7 +259,7 @@ def package_macos(binary, out_dir, version, make_dmg=True,
                 os.symlink("/Applications", dmg_src / "Applications")
             except OSError:
                 pass
-            dmg_path = out_dir / f"SuperAgent-macos-{arch}.dmg"
+            dmg_path = out_dir / f"SuperAgent-{version}-macos-{arch}.dmg"
             result = subprocess.run(
                 ["hdiutil", "create", "-volname", f"SuperAgent {version}",
                  "-srcfolder", str(dmg_src), "-ov", "-format", "UDZO",
@@ -336,7 +336,7 @@ def package_linux(binary, out_dir, version):
             "Run ./superagent directly, or run ./install-desktop.sh to add\n"
             "SuperAgent to your applications menu with its icon.\n",
             encoding="utf-8")
-        tar_path = out_dir / f"SuperAgent-linux-{arch}.tar.gz"
+        tar_path = out_dir / f"SuperAgent-{version}-linux-{arch}.tar.gz"
         _tar_directory(bundle, "SuperAgent", tar_path)
         outputs.append(tar_path)
 
@@ -370,7 +370,7 @@ def package_linux(binary, out_dir, version):
                 " streaming chat, per-session settings and model providers.",
                 "",
             ]), encoding="utf-8")
-            deb_path = out_dir / f"SuperAgent-linux-{arch}.deb"
+            deb_path = out_dir / f"SuperAgent-{version}-linux-{arch}.deb"
             result = subprocess.run(
                 ["dpkg-deb", "--build", "--root-owner-group",
                  str(deb_root), str(deb_path)],
@@ -400,7 +400,7 @@ def package_windows(binary, out_dir, version):
             "Single-command install alternatives:\r\n"
             "  irm https://nikolairozanov.com/install.ps1 | iex\r\n",
             encoding="utf-8")
-        zip_path = out_dir / f"SuperAgent-windows-x64.zip"
+        zip_path = out_dir / f"SuperAgent-{version}-windows-x64.zip"
         _zip_directory(bundle, "SuperAgent", zip_path)
         outputs.append(zip_path)
     finally:

@@ -147,13 +147,13 @@ x86_64 and Windows x64 by `.github/workflows/release.yml`.
 Desktop app bundles (with the crescent app icon) are attached to every GitHub
 release at https://github.com/ai-nikolai/SuperAgent/releases/latest:
 
-- **macOS** — `SuperAgent-macos-arm64.dmg` / `SuperAgent-macos-x86_64.dmg`
+- **macOS** — `SuperAgent-<version>-macos-arm64.dmg` / `SuperAgent-<version>-macos-x86_64.dmg`
   (or the matching `.zip`); open the DMG and drag **SuperAgent.app** to
   Applications.
-- **Linux** — `SuperAgent-linux-x86_64.tar.gz` (extract and run
+- **Linux** — `SuperAgent-<version>-linux-x86_64.tar.gz` (extract and run
   `./install-desktop.sh` to add the app menu entry + icon) or
-  `SuperAgent-linux-x86_64.deb`.
-- **Windows** — `SuperAgent-windows-x64.zip`; unzip and run
+  `SuperAgent-<version>-linux-x86_64.deb`.
+- **Windows** — `SuperAgent-<version>-windows-x64.zip`; unzip and run
   `SuperAgent.exe` (icon embedded in the executable).
 
 Every release also publishes `SHA256SUMS.txt` for verifying downloads.
@@ -417,6 +417,13 @@ runtime, and a simulated SSH
 host (a fake `ssh` binary executing the remote command) including remote
 installation, probing, sessions and reconnect. It runs against the installed
 pinned `mini-code-cli` distribution when no sibling checkout is present.
+
+## Theming
+
+The **Solar** palette — Solar Light (warm paper, teal accent) and Solar Night
+(dark red-brown, ember accent) — is documented token by token in
+[docs/THEME.md](docs/THEME.md). The macOS window title bar is painted with
+`--bg`, so it follows the theme rather than the system grey.
 
 ## Releasing
 

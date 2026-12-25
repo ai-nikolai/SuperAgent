@@ -333,7 +333,7 @@ function cacheEls() {
   for (const id of [
     "app", "sidebar", "sidebar-close", "sidebar-open", "sidebar-scrim",
     "new-chat-btn", "hosts-btn", "refresh-sessions", "archived-btn",
-    "archived-count", "sessions-list", "settings-btn", "providers-btn", "app-version",
+    "archived-count", "sessions-list", "settings-btn", "providers-btn", "about-btn", "app-version",
     "brand-home", "home-view", "chat-pane",
     "chat-title", "chat-meta", "context-meter", "context-fill",
     "context-percent", "drawer-toggle",
@@ -379,6 +379,28 @@ function themeOption(id) {
   return THEMES.find((theme) => theme.id === id) || THEMES[0];
 }
 
+// The macOS window shell paints its title bar with the page background so the
+// chrome carries the Solar palette instead of the system grey. It listens for
+// {theme, background} on the "theme" message handler; browsers have none.
+function nativeThemeHandler() {
+  return (window.webkit && window.webkit.messageHandlers
+    && window.webkit.messageHandlers.theme) || null;
+}
+
+function resolvedTheme() {
+  if (store.theme === "dark" || store.theme === "light") return store.theme;
+  return window.matchMedia
+    && window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+}
+
+function syncNativeChrome() {
+  const handler = nativeThemeHandler();
+  if (!handler) return;
+  const background = getComputedStyle(document.documentElement)
+    .getPropertyValue("--bg").trim();
+  handler.postMessage({ theme: resolvedTheme(), background });
+}
+
 function applyTheme() {
   if (store.theme === "auto") document.documentElement.removeAttribute("data-theme");
   else document.documentElement.setAttribute("data-theme", store.theme);
@@ -388,6 +410,15 @@ function applyTheme() {
     btn.textContent = option.icon;
     btn.title = `Appearance: ${option.name}`;
   }
+  syncNativeChrome();
+}
+
+// "System" follows the OS, so a live appearance change must repaint the chrome.
+if (window.matchMedia) {
+  const appearance = window.matchMedia("(prefers-color-scheme: dark)");
+  const onAppearanceChange = () => { if (store.theme === "auto") applyTheme(); };
+  if (appearance.addEventListener) appearance.addEventListener("change", onAppearanceChange);
+  else if (appearance.addListener) appearance.addListener(onAppearanceChange);
 }
 
 function setTheme(id) {
@@ -417,6 +448,29 @@ function openAppearanceModal() {
     }
   };
   render();
+}
+
+// The in-app twin of the macOS "About SuperAgent" panel: logo, version, licence.
+function openAboutModal() {
+  const version = store.state.version || "";
+  openModal(`${modalHead("About", "A local-first desktop shell for mini-code.")}
+    <div class="about-card">
+      <div class="about-mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" fill="currentColor"/></svg>
+      </div>
+      <div class="about-name">SuperAgent</div>
+      <div class="about-version" id="about-version">${version ? "v" + escapeHtml(version) : "version unknown"}</div>
+      <p class="about-desc">Streams mini-code sessions over its NDJSON protocol, on this machine or over SSH.</p>
+      <div class="about-links">
+        <a href="https://github.com/ai-nikolai/SuperAgent" target="_blank" rel="noopener">GitHub</a>
+        <span class="sep">·</span>
+        <a href="https://nikolairozanov.com/projects.html" target="_blank" rel="noopener">Website</a>
+        <span class="sep">·</span>
+        <a href="https://github.com/ai-nikolai/mini-code-cli" target="_blank" rel="noopener">mini-code</a>
+      </div>
+      <div class="about-license">AGPL-3.0-only · Solar theme</div>
+    </div>
+    <div class="modal-actions"><span class="spacer"></span><button class="ghost-btn" data-modal-close>Close</button></div>`);
 }
 
 // ---------------------------------------------------------------------------
@@ -3793,6 +3847,7 @@ function bindEvents() {
   els["providers-btn"].addEventListener("click", () => openProvidersModal());
   els["update-btn"].addEventListener("click", () => openUpdateModal());
   els["theme-toggle"].addEventListener("click", () => openAppearanceModal());
+  els["about-btn"].addEventListener("click", () => openAboutModal());
   els["drawer-toggle"].addEventListener("click", () => {
     if (!store.chat) return;
     if (!store.drawerOpen) store.drawerTab = "overview";
